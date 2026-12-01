@@ -64,6 +64,9 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>(initialPreset?.category || 'all');
   const [countryFilter, setCountryFilter] = useState<string>(initialPreset?.country || 'all');
   const [companyFilter, setCompanyFilter] = useState<string>('all');
+  const [cityFilter, setCityFilter] = useState<string>('all');
+  const [tierFilter, setTierFilter] = useState<string>('all');
+  const [minScoreFilter, setMinScoreFilter] = useState<string>('all');
   const [presetTargetIds, setPresetTargetIds] = useState<string[] | null>(
     initialPreset?.targetIds && initialPreset.targetIds.length > 0 ? initialPreset.targetIds : null
   );
@@ -147,7 +150,34 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
     return Array.from(compMap.entries()).map(([name, count]) => ({ name, count }));
   }, [baseEligibleContacts]);
 
-  // Filter contacts eligible for session based on (status + category + country + company + presetTargetIds)
+  // Available unique cities
+  const availableCities = useMemo(() => {
+    const map = new Map<string, number>();
+    baseEligibleContacts.forEach((c) => {
+      const city = c.customFields?.city?.trim();
+      if (city) map.set(city, (map.get(city) || 0) + 1);
+    });
+    return Array.from(map.entries()).map(([name, count]) => ({ name, count }));
+  }, [baseEligibleContacts]);
+
+  // Available unique tiers
+  const availableTiers = useMemo(() => {
+    const map = new Map<string, number>();
+    baseEligibleContacts.forEach((c) => {
+      const tier = c.customFields?.tier?.trim().toUpperCase();
+      if (tier) map.set(tier, (map.get(tier) || 0) + 1);
+    });
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, count]) => ({ name, count }));
+  }, [baseEligibleContacts]);
+
+  const hasScores = useMemo(
+    () => baseEligibleContacts.some((c) => c.customFields?.score && !isNaN(Number(c.customFields.score))),
+    [baseEligibleContacts]
+  );
+
+  // Filter contacts eligible for session based on all active segment criteria
   const validContacts = useMemo(() => {
     const idSet = presetTargetIds ? new Set(presetTargetIds) : null;
     return baseEligibleContacts.filter((c) => {
@@ -155,9 +185,30 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
       if (categoryFilter !== 'all' && (c.category || 'عام') !== categoryFilter) return false;
       if (countryFilter !== 'all' && (c.countryCode || '').toUpperCase() !== countryFilter.toUpperCase()) return false;
       if (companyFilter !== 'all' && (c.company?.trim() || '') !== companyFilter) return false;
+      if (cityFilter !== 'all' && (c.customFields?.city?.trim() || '') !== cityFilter) return false;
+      if (tierFilter !== 'all' && (c.customFields?.tier?.trim().toUpperCase() || '') !== tierFilter.toUpperCase()) return false;
+      if (minScoreFilter !== 'all') {
+        const score = Number(c.customFields?.score);
+        if (isNaN(score)) return false;
+        if (minScoreFilter === 'lt70') {
+          if (score >= 70) return false;
+        } else {
+          const minVal = Number(minScoreFilter);
+          if (!isNaN(minVal) && score < minVal) return false;
+        }
+      }
       return true;
     });
-  }, [baseEligibleContacts, categoryFilter, countryFilter, companyFilter, presetTargetIds]);
+  }, [
+    baseEligibleContacts,
+    categoryFilter,
+    countryFilter,
+    companyFilter,
+    cityFilter,
+    tierFilter,
+    minScoreFilter,
+    presetTargetIds,
+  ]);
 
   const clampedRecipientIndex =
     validContacts.length === 0 ? 0 : Math.min(selectedRecipientIndex, validContacts.length - 1);
@@ -402,8 +453,18 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
           </div>
         </div>
 
-        {/* 4. Optional Company Filter + Preset Selection Indicator */}
-        {(availableCompanies.length > 0 || presetTargetIds || categoryFilter !== 'all' || countryFilter !== 'all' || companyFilter !== 'all') && (
+        {/* 4. Optional Company, City, Tier, Score Filters + Preset Selection Indicator */}
+        {(availableCompanies.length > 0 ||
+          availableCities.length > 0 ||
+          availableTiers.length > 0 ||
+          hasScores ||
+          presetTargetIds ||
+          categoryFilter !== 'all' ||
+          countryFilter !== 'all' ||
+          companyFilter !== 'all' ||
+          cityFilter !== 'all' ||
+          tierFilter !== 'all' ||
+          minScoreFilter !== 'all') && (
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
             {availableCompanies.length > 0 && (
               <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
@@ -431,6 +492,91 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
               </div>
             )}
 
+            {availableCities.length > 0 && (
+              <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                <span className="text-xs">🏙️</span>
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  {isAr ? 'المدينة:' : 'City:'}
+                </span>
+                <select
+                  value={cityFilter}
+                  onChange={(e) => {
+                    setCityFilter(e.target.value);
+                    setSelectedRecipientIndex(0);
+                  }}
+                  className="bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs font-medium outline-hidden cursor-pointer max-w-[150px]"
+                >
+                  <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    {isAr ? 'كل المدن' : 'All Cities'} ({availableCities.length})
+                  </option>
+                  {availableCities.map((city) => (
+                    <option key={city.name} value={city.name} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      {city.name} ({city.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {availableTiers.length > 0 && (
+              <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                <span className="text-xs">⭐</span>
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  {isAr ? 'الفئة:' : 'Tier:'}
+                </span>
+                <select
+                  value={tierFilter}
+                  onChange={(e) => {
+                    setTierFilter(e.target.value);
+                    setSelectedRecipientIndex(0);
+                  }}
+                  className="bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs font-medium outline-hidden cursor-pointer"
+                >
+                  <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    {isAr ? 'كل الفئات' : 'All Tiers'}
+                  </option>
+                  {availableTiers.map((tier) => (
+                    <option key={tier.name} value={tier.name} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      Tier {tier.name} ({tier.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {hasScores && (
+              <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                <span className="text-xs">📊</span>
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  {isAr ? 'التقييم:' : 'Score:'}
+                </span>
+                <select
+                  value={minScoreFilter}
+                  onChange={(e) => {
+                    setMinScoreFilter(e.target.value);
+                    setSelectedRecipientIndex(0);
+                  }}
+                  className="bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs font-medium outline-hidden cursor-pointer"
+                >
+                  <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    {isAr ? 'الكل' : 'All'}
+                  </option>
+                  <option value="75" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    75+
+                  </option>
+                  <option value="70" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    70+
+                  </option>
+                  <option value="65" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    65+
+                  </option>
+                  <option value="lt70" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    {isAr ? 'أقل من 70' : '< 70'}
+                  </option>
+                </select>
+              </div>
+            )}
+
             {presetTargetIds && (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold">
                 <span>{isAr ? `مجموعة محددة (${presetTargetIds.length})` : `Selected group (${presetTargetIds.length})`}</span>
@@ -447,13 +593,22 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
               </span>
             )}
 
-            {(categoryFilter !== 'all' || countryFilter !== 'all' || companyFilter !== 'all' || presetTargetIds) && (
+            {(categoryFilter !== 'all' ||
+              countryFilter !== 'all' ||
+              companyFilter !== 'all' ||
+              cityFilter !== 'all' ||
+              tierFilter !== 'all' ||
+              minScoreFilter !== 'all' ||
+              presetTargetIds) && (
               <button
                 type="button"
                 onClick={() => {
                   setCategoryFilter('all');
                   setCountryFilter('all');
                   setCompanyFilter('all');
+                  setCityFilter('all');
+                  setTierFilter('all');
+                  setMinScoreFilter('all');
                   setPresetTargetIds(null);
                   onClearPreset?.();
                   setSelectedRecipientIndex(0);

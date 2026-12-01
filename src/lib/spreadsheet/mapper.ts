@@ -13,7 +13,11 @@ export function buildContactsFromRows(
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
-    const rawPhone = row[mapping.phoneColumn] ?? '';
+    const rawPhoneRaw = String(row[mapping.phoneColumn] ?? '').trim();
+    // Handle dual numbers separated by '/' or '|' (e.g. "+968 9090 0763 / +968 9090 0764")
+    const rawPhone = rawPhoneRaw.includes('/') || rawPhoneRaw.includes('|')
+      ? rawPhoneRaw.split(/[/|]/)[0].trim()
+      : rawPhoneRaw;
     const rawName = mapping.nameColumn ? (row[mapping.nameColumn] ?? '') : '';
     const rawCompany = mapping.companyColumn ? (row[mapping.companyColumn] ?? '') : '';
     const rawEmail = mapping.emailColumn ? (row[mapping.emailColumn] ?? '') : '';

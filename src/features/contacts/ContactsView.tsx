@@ -63,6 +63,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [countryFilter, setCountryFilter] = useState<string>('all');
   const [companyFilter, setCompanyFilter] = useState<string>('all');
+  const [cityFilter, setCityFilter] = useState<string>('all');
+  const [tierFilter, setTierFilter] = useState<string>('all');
+  const [minScoreFilter, setMinScoreFilter] = useState<string>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkCategory, setBulkCategory] = useState<string>('');
   const [showNewCatInput, setShowNewCatInput] = useState(false);
@@ -107,6 +110,33 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     return Array.from(companyMap.entries()).map(([name, count]) => ({ name, count }));
   }, [contacts]);
 
+  // Extract cities dynamically from customFields.city
+  const allCities = useMemo(() => {
+    const map = new Map<string, number>();
+    contacts.forEach((c) => {
+      const city = c.customFields?.city?.trim();
+      if (city) map.set(city, (map.get(city) || 0) + 1);
+    });
+    return Array.from(map.entries()).map(([name, count]) => ({ name, count }));
+  }, [contacts]);
+
+  // Extract lead tiers dynamically from customFields.tier
+  const allTiers = useMemo(() => {
+    const map = new Map<string, number>();
+    contacts.forEach((c) => {
+      const tier = c.customFields?.tier?.trim().toUpperCase();
+      if (tier) map.set(tier, (map.get(tier) || 0) + 1);
+    });
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, count]) => ({ name, count }));
+  }, [contacts]);
+
+  const hasScores = useMemo(
+    () => contacts.some((c) => c.customFields?.score && !isNaN(Number(c.customFields.score))),
+    [contacts]
+  );
+
   const filteredContacts = useMemo(() => {
     return contacts.filter((c) => {
       // Filter tab
@@ -128,6 +158,24 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
       // Company filter
       if (companyFilter !== 'all' && (c.company?.trim() || '') !== companyFilter) return false;
 
+      // City filter
+      if (cityFilter !== 'all' && (c.customFields?.city?.trim() || '') !== cityFilter) return false;
+
+      // Lead Tier filter
+      if (tierFilter !== 'all' && (c.customFields?.tier?.trim().toUpperCase() || '') !== tierFilter.toUpperCase()) return false;
+
+      // Lead Quality Score filter
+      if (minScoreFilter !== 'all') {
+        const score = Number(c.customFields?.score);
+        if (isNaN(score)) return false;
+        if (minScoreFilter === 'lt70') {
+          if (score >= 70) return false;
+        } else {
+          const minVal = Number(minScoreFilter);
+          if (!isNaN(minVal) && score < minVal) return false;
+        }
+      }
+
       // Search query
       if (!searchTerm) return true;
       const q = searchTerm.toLowerCase();
@@ -141,7 +189,17 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         Object.values(c.customFields || {}).some((v) => String(v).toLowerCase().includes(q))
       );
     });
-  }, [contacts, filterType, categoryFilter, countryFilter, companyFilter, searchTerm]);
+  }, [
+    contacts,
+    filterType,
+    categoryFilter,
+    countryFilter,
+    companyFilter,
+    cityFilter,
+    tierFilter,
+    minScoreFilter,
+    searchTerm,
+  ]);
 
   const totalPages = Math.ceil(filteredContacts.length / pageSize) || 1;
   const currentPage = Math.min(page, totalPages);
@@ -503,6 +561,88 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
             </div>
           )}
 
+          {/* City Dropdown */}
+          {allCities.length > 0 && (
+            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+              <span className="text-xs">🏙️</span>
+              <span className="text-slate-500 text-[11px] font-medium">{isAr ? 'المدينة:' : 'City:'}</span>
+              <select
+                value={cityFilter}
+                onChange={(e) => {
+                  setCityFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-hidden cursor-pointer max-w-[150px]"
+              >
+                <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  {isAr ? 'كل المدن' : 'All Cities'} ({allCities.length})
+                </option>
+                {allCities.map((city) => (
+                  <option key={city.name} value={city.name} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    {city.name} ({city.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Lead Tier Dropdown */}
+          {allTiers.length > 0 && (
+            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+              <span className="text-xs">⭐</span>
+              <span className="text-slate-500 text-[11px] font-medium">{isAr ? 'الفئة (Tier):' : 'Tier:'}</span>
+              <select
+                value={tierFilter}
+                onChange={(e) => {
+                  setTierFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-hidden cursor-pointer"
+              >
+                <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  {isAr ? 'كل الفئات' : 'All Tiers'}
+                </option>
+                {allTiers.map((tier) => (
+                  <option key={tier.name} value={tier.name} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    Tier {tier.name} ({tier.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Min Lead Quality Score Dropdown */}
+          {hasScores && (
+            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+              <span className="text-xs">📊</span>
+              <span className="text-slate-500 text-[11px] font-medium">{isAr ? 'التقييم:' : 'Score:'}</span>
+              <select
+                value={minScoreFilter}
+                onChange={(e) => {
+                  setMinScoreFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-hidden cursor-pointer"
+              >
+                <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  {isAr ? 'كل التقييمات' : 'All Scores'}
+                </option>
+                <option value="75" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  75+ ({isAr ? 'ممتاز' : 'High'})
+                </option>
+                <option value="70" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  70+ ({isAr ? 'جيد جداً' : 'Good'})
+                </option>
+                <option value="65" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  65+
+                </option>
+                <option value="lt70" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  {isAr ? 'أقل من 70' : '< 70'}
+                </option>
+              </select>
+            </div>
+          )}
+
           {/* Quick Add New Category */}
           {onAddCategory && (
             !showNewCatInput ? (
@@ -560,12 +700,22 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
             )
           )}
 
-          {(categoryFilter !== 'all' || countryFilter !== 'all' || companyFilter !== 'all' || filterType !== 'all' || searchTerm) && (
+          {(categoryFilter !== 'all' ||
+            countryFilter !== 'all' ||
+            companyFilter !== 'all' ||
+            cityFilter !== 'all' ||
+            tierFilter !== 'all' ||
+            minScoreFilter !== 'all' ||
+            filterType !== 'all' ||
+            searchTerm) && (
             <button
               onClick={() => {
                 setCategoryFilter('all');
                 setCountryFilter('all');
                 setCompanyFilter('all');
+                setCityFilter('all');
+                setTierFilter('all');
+                setMinScoreFilter('all');
                 setFilterType('all');
                 setSearchTerm('');
                 setPage(1);
@@ -601,7 +751,16 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                           : filterType === 'unsent'
                             ? 'unsent'
                             : 'all',
-                    targetIds: selectedIds.length > 0 ? selectedIds : undefined,
+                    targetIds:
+                      selectedIds.length > 0
+                        ? selectedIds
+                        : cityFilter !== 'all' ||
+                            tierFilter !== 'all' ||
+                            minScoreFilter !== 'all' ||
+                            companyFilter !== 'all' ||
+                            searchTerm
+                          ? filteredContacts.map((c) => c.id)
+                          : undefined,
                   })
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer transition"

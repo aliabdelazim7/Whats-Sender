@@ -101,6 +101,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const detectedCompany = headersLower.find(
       (h) =>
         h.lower.includes('company') ||
+        h.lower.includes('business name') ||
         h.lower.includes('شركة') ||
         h.lower.includes('مؤسسة') ||
         h.lower.includes('org')
@@ -118,12 +119,36 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const detectedCategory = headersLower.find(
       (h) =>
         h.lower.includes('category') ||
+        h.lower.includes('niche') ||
+        h.lower.includes('industry') ||
+        h.lower.includes('segment') ||
         h.lower.includes('تصنيف') ||
         h.lower.includes('نشاط') ||
         h.lower.includes('مجال') ||
         h.lower.includes('نوع')
     );
     setCategoryColumn(detectedCategory ? detectedCategory.original : '');
+
+    // Auto-detect rich lead intelligence fields into customFields
+    const autoCustomRules: { varName: string; matchers: string[] }[] = [
+      { varName: 'city', matchers: ['city', 'المدينة', 'مدينة'] },
+      { varName: 'tier', matchers: ['lead tier', 'tier', 'الفئة'] },
+      { varName: 'score', matchers: ['quality score', 'score', 'التقييم'] },
+      { varName: 'website', matchers: ['website', 'الموقع'] },
+      { varName: 'angle', matchers: ['opportunity angle', 'angle', 'الزاوية'] },
+      { varName: 'tierReason', matchers: ['tier reason', 'السبب'] },
+      { varName: 'metaAds', matchers: ['meta ads status', 'meta ads'] },
+      { varName: 'confidence', matchers: ['evidence confidence', 'confidence'] },
+    ];
+
+    const detectedCustom: { varName: string; colName: string }[] = [];
+    for (const rule of autoCustomRules) {
+      const match = headersLower.find((h) => rule.matchers.some((m) => h.lower.includes(m)));
+      if (match) {
+        detectedCustom.push({ varName: rule.varName, colName: match.original });
+      }
+    }
+    setCustomFields(detectedCustom);
   };
 
   const handleFileChange = async (selectedFile: File) => {
