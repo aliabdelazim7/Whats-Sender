@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import { useSettings } from '../../context/SettingsContext';
 import { Contact } from '../../types';
-import { replaceAllGoogleSheetsContacts } from '../../lib/sheets';
 import { getCountryInfo } from '../../lib/phone';
 
 interface ContactsViewProps {
@@ -27,6 +26,7 @@ interface ContactsViewProps {
   onOpenImport: () => void;
   onToggleExclude: (id: string) => void;
   onSyncFromSheets?: () => Promise<void>;
+  onSyncToCloud?: () => Promise<void>;
   onUpdateContactCategory?: (contactId: string, newCategory: string) => void;
   onBulkUpdateCategory?: (contactIds: string[], newCategory: string) => Promise<void> | void;
   onBulkDeleteContacts?: (contactIds: string[]) => Promise<void> | void;
@@ -47,6 +47,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   onOpenImport,
   onToggleExclude,
   onSyncFromSheets,
+  onSyncToCloud,
   onUpdateContactCategory,
   onBulkUpdateCategory,
   onBulkDeleteContacts,
@@ -151,15 +152,8 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
 
   const isAr = settings.language === 'ar';
 
-  const handleSyncToSheets = async () => {
-    if (!settings.googleAppsScriptUrl) {
-      alert(
-        isAr
-          ? 'يرجى أولاً إدخال رابط Google Apps Script Web App من تبويب الإعدادات (Settings).'
-          : 'Please enter the Google Apps Script Web App URL in Settings first.'
-      );
-      return;
-    }
+  const handleSyncToCloud = async () => {
+    if (!onSyncToCloud) return;
     if (contacts.length === 0) {
       alert(isAr ? 'لا توجد جهات اتصال لمزامنتها.' : 'No contacts to sync.');
       return;
@@ -168,15 +162,15 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     setIsSyncing(true);
     setSyncStatus(null);
     try {
-      const res = await replaceAllGoogleSheetsContacts(settings.googleAppsScriptUrl, contacts);
+      await onSyncToCloud();
       setSyncStatus(
         isAr
-          ? `تم حفظ واستبدال ${res.syncedCount || contacts.length} جهة اتصال في Google Sheets بنجاح!`
-          : `Successfully saved and replaced ${res.syncedCount || contacts.length} contacts in Google Sheets!`
+          ? `تمت مزامنة وحفظ ${contacts.length} جهة اتصال في السحابة (Supabase) بنجاح!`
+          : `Successfully synced and saved ${contacts.length} contacts to Supabase!`
       );
       setTimeout(() => setSyncStatus(null), 5000);
     } catch (e: any) {
-      alert(e.message || (isAr ? 'فشلت المزامنة مع Google Sheets' : 'Failed to sync with Google Sheets'));
+      alert(e.message || (isAr ? 'فشلت المزامنة مع السحابة' : 'Failed to sync with cloud'));
     } finally {
       setIsSyncing(false);
     }
@@ -190,8 +184,8 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">{t.contacts.title}</h2>
           <p className="text-xs text-slate-500 mt-0.5">
             {isAr
-              ? `${contacts.length} سجل جهة اتصال محفوظ محلياً`
-              : `${contacts.length} total contact records stored locally`}
+              ? `${contacts.length} سجل جهة اتصال محفوظ`
+              : `${contacts.length} total contact records`}
           </p>
         </div>
 
@@ -206,36 +200,36 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   await onSyncFromSheets();
                   setSyncStatus(
                     isAr
-                      ? 'تم جلب الأرقام والبيانات من Google Sheets بنجاح!'
-                      : 'Contacts fetched from Google Sheets successfully!'
+                      ? 'تم تحديث وجلب الأرقام من السحابة بنجاح!'
+                      : 'Contacts synced from cloud successfully!'
                   );
                   setTimeout(() => setSyncStatus(null), 5000);
                 } catch (e: any) {
-                  alert(e.message || (isAr ? 'فشل جلب البيانات من Google Sheets' : 'Failed to fetch data from Google Sheets'));
+                  alert(e.message || (isAr ? 'فشل جلب البيانات من السحابة' : 'Failed to fetch data from cloud'));
                 } finally {
                   setIsSyncing(false);
                 }
               }}
-              title={isAr ? 'جلب وتحديث الأرقام المحفوظة في Google Sheets' : 'Fetch and update contacts saved in Google Sheets'}
+              title={isAr ? 'تحديث وجلب الأرقام من Supabase' : 'Fetch and update contacts from Supabase'}
               className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 dark:hover:bg-blue-900/80 rounded-xl transition cursor-pointer border border-blue-200 dark:border-blue-800 disabled:opacity-50 min-h-[44px]"
             >
               <RefreshCw className={`w-3.5 h-3.5 text-blue-600 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>{isAr ? 'جلب من Sheets' : 'Fetch from Sheets'}</span>
+              <span>{isAr ? 'تحديث من السحابة' : 'Sync from Cloud'}</span>
             </button>
           )}
 
-          {contacts.length > 0 && (
+          {onSyncToCloud && contacts.length > 0 && (
             <button
               disabled={isSyncing}
-              onClick={handleSyncToSheets}
-              title={isAr ? 'مزامنة وحفظ الأرقام في Google Sheets عبر Apps Script' : 'Sync and save contacts to Google Sheets via Apps Script'}
+              onClick={handleSyncToCloud}
+              title={isAr ? 'حفظ ومزامنة جميع الأرقام في Supabase' : 'Save and sync all contacts to Supabase'}
               className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/80 rounded-xl transition cursor-pointer border border-emerald-200 dark:border-emerald-800 disabled:opacity-50 min-h-[44px]"
             >
               <CloudUpload className="w-3.5 h-3.5 text-emerald-600" />
               <span>
                 {isSyncing
                   ? (isAr ? 'جاري الحفظ...' : 'Saving...')
-                  : (isAr ? 'حفظ في Sheets' : 'Save to Sheets')}
+                  : (isAr ? 'حفظ في السحابة' : 'Save to Cloud')}
               </span>
             </button>
           )}
