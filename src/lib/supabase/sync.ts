@@ -107,13 +107,49 @@ export interface CloudSnapshot {
 }
 
 async function fetchAllPaginated<T>(
-  buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>
+  buildQuery: (
+    from: number,
+    to: number,
+    withCount?: boolean
+  ) => PromiseLike<{ data: T[] | null; count?: number | null; error: any }>
 ): Promise<T[]> {
   const pageSize = 1000;
-  const all: T[] = [];
-  let offset = 0;
+  const firstRes = await buildQuery(0, pageSize - 1, true);
+  if (firstRes.error) throw firstRes.error;
+
+  const firstRows = firstRes.data || [];
+  if (firstRows.length < pageSize) {
+    return firstRows;
+  }
+
+  const totalCount = firstRes.count ?? 0;
+  if (totalCount > pageSize) {
+    const offsets: number[] = [];
+    for (let offset = pageSize; offset < totalCount; offset += pageSize) {
+      offsets.push(offset);
+    }
+
+    const allRows: T[] = [...firstRows];
+    // Fetch remaining pages in parallel batches of 6
+    const concurrency = 6;
+    for (let i = 0; i < offsets.length; i += concurrency) {
+      const batch = offsets.slice(i, i + concurrency);
+      const results = await Promise.all(
+        batch.map((offset) => buildQuery(offset, offset + pageSize - 1, false))
+      );
+      for (const res of results) {
+        if (res.error) throw res.error;
+        if (res.data) allRows.push(...res.data);
+      }
+    }
+    return allRows;
+  }
+
+  // Fallback sequential pagination if count is unavailable
+  const all: T[] = [...firstRows];
+  let offset = pageSize;
   while (true) {
-    const { data, error } = await buildQuery(offset, offset + pageSize - 1);
+    const { data, error } = await buildQuery(offset, offset + pageSize - 1, false);
     if (error) throw error;
     if (!data || data.length === 0) break;
     all.push(...data);
@@ -125,12 +161,13 @@ async function fetchAllPaginated<T>(
 
 export async function fetchAllCloudData(userId: string): Promise<CloudSnapshot> {
   const [contactRows, templatesRes, categoriesRes, sessionsRes] = await Promise.all([
-    fetchAllPaginated<any>((from, to) =>
+    fetchAllPaginated<any>((from, to, withCount) =>
       supabase
         .from('contacts')
-        .select('*')
+        .select('*', withCount ? { count: 'exact' } : undefined)
         .eq('user_id', userId)
         .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
         .range(from, to)
     ),
     supabase.from('templates').select('*').eq('user_id', userId).order('updated_at', { ascending: false }),
@@ -152,12 +189,13 @@ export async function fetchAllCloudData(userId: string): Promise<CloudSnapshot> 
 
   let queue: QueueItem[] = [];
   if (session) {
-    const queueRows = await fetchAllPaginated<any>((from, to) =>
+    const queueRows = await fetchAllPaginated<any>((from, to, withCount) =>
       supabase
         .from('queue_items')
-        .select('*')
+        .select('*', withCount ? { count: 'exact' } : undefined)
         .eq('user_id', userId)
         .eq('session_id', session.id)
+        .order('id', { ascending: true })
         .range(from, to)
     );
     queue = queueRows.map(mapRowToQueueItem);
