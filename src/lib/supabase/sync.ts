@@ -279,10 +279,9 @@ export async function deleteTemplateFromCloud(userId: string, templateId: string
   if (error) throw error;
 }
 
-export async function upsertSessionToCloud(
+export async function upsertSessionMetaInCloud(
   userId: string,
-  session: CampaignSession,
-  queue: QueueItem[]
+  session: CampaignSession
 ): Promise<void> {
   const { error: sessionErr } = await supabase.from('campaign_sessions').upsert(
     {
@@ -300,6 +299,38 @@ export async function upsertSessionToCloud(
     { onConflict: 'id' }
   );
   if (sessionErr) throw sessionErr;
+}
+
+export async function upsertQueueItemInCloud(
+  userId: string,
+  q: QueueItem
+): Promise<void> {
+  const { error } = await supabase.from('queue_items').upsert(
+    {
+      id: q.id,
+      user_id: userId,
+      session_id: q.sessionId,
+      contact_id: q.contactId,
+      contact_name: q.contactName,
+      contact_phone: q.contactPhone,
+      rendered_message: q.renderedMessage,
+      status: q.status,
+      last_attempt_at: q.lastAttemptAt ?? null,
+      error_message: q.errorMessage || null,
+      skip_reason: q.skipReason || null,
+      attempt_count: q.attemptCount || 0,
+    },
+    { onConflict: 'id' }
+  );
+  if (error) throw error;
+}
+
+export async function upsertSessionToCloud(
+  userId: string,
+  session: CampaignSession,
+  queue: QueueItem[]
+): Promise<void> {
+  await upsertSessionMetaInCloud(userId, session);
 
   if (queue.length > 0) {
     const qRows = queue.map((q) => ({

@@ -46,6 +46,8 @@ import {
   upsertTemplateToCloud,
   deleteTemplateFromCloud,
   upsertSessionToCloud,
+  upsertSessionMetaInCloud,
+  upsertQueueItemInCloud,
   deleteSessionFromCloud,
   clearAllUserCloudData,
   subscribeToCloudChanges,
@@ -72,6 +74,7 @@ export function AppContent() {
   // Refs to prevent overlapping syncs and stale closures
   const isSyncingRef = useRef(false);
   const isClearingRef = useRef(false);
+  const lastLocalMutationAtRef = useRef(0);
   const contactsRef = useRef<Contact[]>(contacts);
   const templatesRef = useRef<MessageTemplate[]>(templates);
   const sessionRef = useRef<CampaignSession | null>(session);
@@ -88,10 +91,18 @@ export function AppContent() {
 
   const refreshCloudData = useCallback(async (allowInitialMigrate = false) => {
     if (isSyncingRef.current || isClearingRef.current) return;
+    // Skip cloud overwrite if a local mutation just happened within the last 3.5 seconds
+    if (!allowInitialMigrate && Date.now() - lastLocalMutationAtRef.current < 3500) return;
+
     isSyncingRef.current = true;
+    const fetchStartedAt = Date.now();
     try {
       const snapshot = await fetchAllCloudData(WORKSPACE_USER_ID);
       if (isClearingRef.current) return;
+      // If a local mutation occurred while the fetch was in flight, abort overwriting local state
+      if (!allowInitialMigrate && lastLocalMutationAtRef.current >= fetchStartedAt - 1000) {
+        return;
+      }
 
       // First-time cloud migration: if cloud has 0 contacts & 0 templates, push existing local data up
       if (
@@ -135,15 +146,19 @@ export function AppContent() {
         await saveTemplate(t).catch(() => {});
       }
 
-      // Apply authoritative cloud session & queue
+      // Apply authoritative cloud session & queue (only if newer than local session)
       if (snapshot.session) {
-        sessionRef.current = snapshot.session;
-        queueRef.current = snapshot.queue;
-        setSession(snapshot.session);
-        setQueue(snapshot.queue);
-        await saveSession(snapshot.session).catch(() => {});
-        if (snapshot.queue.length > 0) {
-          await saveQueueItems(snapshot.queue).catch(() => {});
+        const localUpdatedAt = sessionRef.current?.updatedAt || 0;
+        const isSameSession = sessionRef.current?.id === snapshot.session.id;
+        if (!sessionRef.current || !isSameSession || snapshot.session.updatedAt > localUpdatedAt) {
+          sessionRef.current = snapshot.session;
+          queueRef.current = snapshot.queue;
+          setSession(snapshot.session);
+          setQueue(snapshot.queue);
+          await saveSession(snapshot.session).catch(() => {});
+          if (snapshot.queue.length > 0) {
+            await saveQueueItems(snapshot.queue).catch(() => {});
+          }
         }
       } else if (sessionRef.current && sessionRef.current.status !== 'completed') {
         const oldId = sessionRef.current.id;
@@ -427,6 +442,7 @@ export function AppContent() {
     setSession(newSession);
     setQueue(newQueue);
 
+    lastLocalMutationAtRef.current = Date.now();
     await saveSession(newSession);
     await saveQueueItems(newQueue);
     setCurrentTab('sessions');
@@ -435,6 +451,7 @@ export function AppContent() {
   };
 
   const handleUpdateQueueItem = async (updatedItem: QueueItem) => {
+    lastLocalMutationAtRef.current = Date.now();
     const updatedQueue = queueRef.current.map((item) =>
       item.id === updatedItem.id ? updatedItem : item
     );
@@ -474,21 +491,24 @@ export function AppContent() {
       }
     }
 
+    upsertQueueItemInCloud(WORKSPACE_USER_ID, updatedItem).catch(() => {});
     if (currentSession) {
-      upsertSessionToCloud(WORKSPACE_USER_ID, currentSession, updatedQueue).catch(() => {});
+      upsertSessionMetaInCloud(WORKSPACE_USER_ID, currentSession).catch(() => {});
     }
   };
 
   const handleUpdateSession = async (updatedSession: CampaignSession) => {
-    const nextSession = { ...updatedSession, updatedAt: updatedSession.updatedAt || Date.now() };
+    lastLocalMutationAtRef.current = Date.now();
+    const nextSession = { ...updatedSession, updatedAt: Date.now() };
     sessionRef.current = nextSession;
     setSession(nextSession);
     await saveSession(nextSession);
 
-    upsertSessionToCloud(WORKSPACE_USER_ID, nextSession, queueRef.current).catch(() => {});
+    upsertSessionMetaInCloud(WORKSPACE_USER_ID, nextSession).catch(() => {});
   };
 
   const handleResetSession = async () => {
+    lastLocalMutationAtRef.current = Date.now();
     const oldSessionId = sessionRef.current?.id;
     sessionRef.current = null;
     queueRef.current = [];
@@ -503,6 +523,7 @@ export function AppContent() {
 
   const handleRestartSession = async () => {
     if (!sessionRef.current || queueRef.current.length === 0) return;
+    lastLocalMutationAtRef.current = Date.now();
 
     const resetSession: CampaignSession = {
       ...sessionRef.current,
