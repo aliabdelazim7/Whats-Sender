@@ -129,6 +129,7 @@ export async function replaceAllGoogleSheetsContacts(
 
 /**
  * Clears all contact rows in Google Sheets.
+ * Tries POST first, and falls back to GET ?action=clear_contacts if POST fails.
  */
 export async function clearGoogleSheetsContacts(webAppUrl: string): Promise<SyncResponse> {
   if (!webAppUrl || !webAppUrl.trim()) return { success: false };
@@ -139,13 +140,33 @@ export async function clearGoogleSheetsContacts(webAppUrl: string): Promise<Sync
   };
 
   const res = await postToAppsScript(webAppUrl, payload);
-  if (!res.ok) return res.response;
+  if (res.ok && (res.data.status === 'success' || res.data.success === true)) {
+    return {
+      success: true,
+      message: res.data.message || 'تم مسح الأرقام من Google Sheets بنجاح',
+      syncedCount: 0,
+    };
+  }
 
-  return {
-    success: res.data.status === 'success' || res.data.success === true,
-    message: res.data.message || 'تم مسح الأرقام من Google Sheets بنجاح',
-    syncedCount: 0,
-  };
+  // Fallback to GET ?action=clear_contacts (handles environments where POST redirect is blocked)
+  try {
+    const url = `${webAppUrl.trim()}${webAppUrl.includes('?') ? '&' : '?'}action=clear_contacts`;
+    const getRes = await fetch(url);
+    if (getRes.ok) {
+      const data = await getRes.json().catch(() => ({}));
+      if (data.status === 'success' || data.success === true) {
+        return {
+          success: true,
+          message: data.message || 'تم مسح الأرقام من Google Sheets بنجاح',
+          syncedCount: 0,
+        };
+      }
+    }
+  } catch {
+    // ignore fallback error and return original error response
+  }
+
+  return res.ok ? { success: false, message: 'فشل مسح الأرقام من Google Sheets' } : res.response;
 }
 
 /**
@@ -175,22 +196,24 @@ export async function deleteGoogleSheetsContact(
 }
 
 /**
- * Fetches contacts from Google Sheets via Google Apps Script Web App.
+ * Fetches contacts from Google Sheets with explicit status ('ok' | 'error') so callers
+ * can distinguish a genuinely cleared remote sheet from a network/parse failure.
  */
-export async function fetchContactsFromGoogleSheets(webAppUrl: string): Promise<Contact[]> {
-  if (!webAppUrl || !webAppUrl.trim()) return [];
+export async function fetchContactsWithStatusFromGoogleSheets(
+  webAppUrl: string
+): Promise<{ status: 'ok' | 'error'; contacts: Contact[] }> {
+  if (!webAppUrl || !webAppUrl.trim()) return { status: 'error', contacts: [] };
 
   try {
     const url = `${webAppUrl.trim()}${webAppUrl.includes('?') ? '&' : '?'}action=get_contacts`;
     const response = await fetch(url);
-    if (response.ok === false) return [];
+    if (response.ok === false) return { status: 'error', contacts: [] };
     const text = await response.text();
     let data: any = null;
     try {
       data = JSON.parse(text);
     } catch {
-      // Not JSON (e.g. plain text greeting)
-      return [];
+      return { status: 'error', contacts: [] };
     }
 
     if (data && Array.isArray(data.contacts)) {
@@ -215,7 +238,12 @@ export async function fetchContactsFromGoogleSheets(webAppUrl: string): Promise<
           customFields: {},
           isDuplicate: false,
           excludedFromSession: Boolean(c.excludedFromSession),
-          messagingStatus: c.messagingStatus === 'sent' ? 'sent' : 'unsent',
+          messagingStatus:
+            c.messagingStatus === 'sent'
+              ? 'sent'
+              : c.messagingStatus === 'skipped'
+                ? 'skipped'
+                : 'unsent',
           createdAt: c.createdAt ? new Date(c.createdAt).getTime() : Date.now(),
         };
 
@@ -230,12 +258,20 @@ export async function fetchContactsFromGoogleSheets(webAppUrl: string): Promise<
         uniqueMap.set(phoneKey, contactObj);
       });
 
-      return Array.from(uniqueMap.values());
+      return { status: 'ok', contacts: Array.from(uniqueMap.values()) };
     }
   } catch {
-    // Silently ignore network failures to avoid blocking UI
+    // Network failure
   }
-  return [];
+  return { status: 'error', contacts: [] };
+}
+
+/**
+ * Fetches contacts from Google Sheets via Google Apps Script Web App.
+ */
+export async function fetchContactsFromGoogleSheets(webAppUrl: string): Promise<Contact[]> {
+  const res = await fetchContactsWithStatusFromGoogleSheets(webAppUrl);
+  return res.contacts;
 }
 
 /**

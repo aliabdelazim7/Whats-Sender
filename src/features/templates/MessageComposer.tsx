@@ -10,6 +10,7 @@ import {
   Tag,
   Globe,
   Filter,
+  Building2,
 } from 'lucide-react';
 import { useSettings } from '../../context/SettingsContext';
 import { Contact, MessageTemplate } from '../../types';
@@ -17,9 +18,20 @@ import { renderTemplate, STANDARD_VARS } from '../../lib/template';
 import { WhatsAppClickToChatAdapter } from '../../adapters/messaging';
 import { getCountryInfo } from '../../lib/phone';
 
+interface ComposerPreset {
+  category?: string;
+  country?: string;
+  status?: 'unsent' | 'all' | 'sent' | 'skipped';
+  targetIds?: string[];
+}
+
 interface MessageComposerProps {
   contacts: Contact[];
   templates: MessageTemplate[];
+  existingCategories?: string[];
+  initialPreset?: ComposerPreset | null;
+  onClearPreset?: () => void;
+  onAddCategory?: (category: string) => void;
   onSaveTemplate: (template: MessageTemplate) => void;
   onDeleteTemplate: (id: string) => void;
   onStartSessionWithTemplate: (templateContent: string, targetContacts?: Contact[]) => void;
@@ -28,6 +40,10 @@ interface MessageComposerProps {
 export const MessageComposer: React.FC<MessageComposerProps> = ({
   contacts,
   templates,
+  existingCategories = ['عام', 'عيادات', 'ملابس وأحذية', 'مطاعم', 'عقارات', 'خدمات'],
+  initialPreset,
+  onClearPreset,
+  onAddCategory,
   onSaveTemplate,
   onDeleteTemplate,
   onStartSessionWithTemplate,
@@ -41,10 +57,16 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
     'مرحباً {{name}}،\n\nنود إعلامكم بتحديث مهم بخصوص طلبكم لدى {{company}}.\nهل ترغب في موافاتك بالتفاصيل؟'
   );
 
-  // Advanced Segment Filters
-  const [statusFilter, setStatusFilter] = useState<'unsent' | 'all' | 'sent'>('unsent');
-  const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [countryFilter, setCountryFilter] = useState<string>('all');
+  // Advanced Segment Filters (initialized from initialPreset if navigated from ContactsView)
+  const [statusFilter, setStatusFilter] = useState<'unsent' | 'all' | 'sent' | 'skipped'>(
+    initialPreset?.status || 'unsent'
+  );
+  const [categoryFilter, setCategoryFilter] = useState<string>(initialPreset?.category || 'all');
+  const [countryFilter, setCountryFilter] = useState<string>(initialPreset?.country || 'all');
+  const [companyFilter, setCompanyFilter] = useState<string>('all');
+  const [presetTargetIds, setPresetTargetIds] = useState<string[] | null>(
+    initialPreset?.targetIds && initialPreset.targetIds.length > 0 ? initialPreset.targetIds : null
+  );
 
   const [selectedRecipientIndex, setSelectedRecipientIndex] = useState(0);
   const [mobileTab, setMobileTab] = useState<'editor' | 'preview'>('editor');
@@ -58,24 +80,24 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
 
   // Available unique categories
   const availableCategories = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(existingCategories);
     contacts.forEach((c) => {
       if (c.category && c.category.trim()) {
         set.add(c.category.trim());
       }
     });
     return Array.from(set);
-  }, [contacts]);
+  }, [contacts, existingCategories]);
 
-  // All known categories combining contacts and templates
+  // All known categories combining contacts, existingCategories, and templates
   const allKnownCategories = useMemo(() => {
-    const set = new Set<string>(['عام']);
+    const set = new Set<string>(['عام', ...existingCategories]);
     availableCategories.forEach((c) => set.add(c));
     templates.forEach((t) => {
       if (t.category && t.category.trim()) set.add(t.category.trim());
     });
     return Array.from(set);
-  }, [availableCategories, templates]);
+  }, [availableCategories, existingCategories, templates]);
 
   // Sync template category when user selects a specific segment category
   const handleCategoryFilterChange = (newCat: string) => {
@@ -90,8 +112,9 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
   const baseEligibleContacts = useMemo(() => {
     return contacts.filter((c) => {
       if (!c.isValidPhone || c.excludedFromSession) return false;
-      if (statusFilter === 'unsent' && c.messagingStatus === 'sent') return false;
+      if (statusFilter === 'unsent' && (c.messagingStatus === 'sent' || c.messagingStatus === 'skipped')) return false;
       if (statusFilter === 'sent' && c.messagingStatus !== 'sent') return false;
+      if (statusFilter === 'skipped' && c.messagingStatus !== 'skipped') return false;
       return true;
     });
   }, [contacts, statusFilter]);
@@ -112,16 +135,29 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
     }));
   }, [baseEligibleContacts]);
 
-  // Filter contacts eligible for session based on (status + category + country)
+  // Available unique companies
+  const availableCompanies = useMemo(() => {
+    const compMap = new Map<string, number>();
+    baseEligibleContacts.forEach((c) => {
+      const comp = c.company?.trim();
+      if (comp) {
+        compMap.set(comp, (compMap.get(comp) || 0) + 1);
+      }
+    });
+    return Array.from(compMap.entries()).map(([name, count]) => ({ name, count }));
+  }, [baseEligibleContacts]);
+
+  // Filter contacts eligible for session based on (status + category + country + company + presetTargetIds)
   const validContacts = useMemo(() => {
+    const idSet = presetTargetIds ? new Set(presetTargetIds) : null;
     return baseEligibleContacts.filter((c) => {
-      // Category filter
+      if (idSet && !idSet.has(c.id)) return false;
       if (categoryFilter !== 'all' && (c.category || 'عام') !== categoryFilter) return false;
-      // Country filter
       if (countryFilter !== 'all' && (c.countryCode || '').toUpperCase() !== countryFilter.toUpperCase()) return false;
+      if (companyFilter !== 'all' && (c.company?.trim() || '') !== companyFilter) return false;
       return true;
     });
-  }, [baseEligibleContacts, categoryFilter, countryFilter]);
+  }, [baseEligibleContacts, categoryFilter, countryFilter, companyFilter, presetTargetIds]);
 
   const clampedRecipientIndex =
     validContacts.length === 0 ? 0 : Math.min(selectedRecipientIndex, validContacts.length - 1);
@@ -160,6 +196,10 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
     const effectiveCategory = isCustomCategory
       ? (customCategoryInput.trim() || 'عام')
       : (templateCategory || 'عام');
+
+    if (effectiveCategory) {
+      onAddCategory?.(effectiveCategory);
+    }
 
     const existingTemplate = !saveAsNew && editingTemplateId
       ? templates.find((t) => t.id === editingTemplateId)
@@ -296,9 +336,9 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1 flex items-center gap-1">
               <CheckCircle className="w-3.5 h-3.5 text-indigo-600" />
-              <span>حالة الإرسال</span>
+              <span>{isAr ? 'حالة الإرسال' : 'Messaging Status'}</span>
             </label>
-            <div className="grid grid-cols-3 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-xs">
+            <div className="grid grid-cols-4 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[11px]">
               <button
                 type="button"
                 onClick={() => {
@@ -311,7 +351,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                 }`}
               >
-                لم يُرسل
+                {isAr ? 'لم يُرسل' : 'Unsent'}
               </button>
 
               <button
@@ -326,7 +366,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                 }`}
               >
-                الكل
+                {isAr ? 'الكل' : 'All'}
               </button>
 
               <button
@@ -341,11 +381,90 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                 }`}
               >
-                متابعة (أُرسل)
+                {isAr ? 'أُرسل' : 'Sent'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('skipped');
+                  setSelectedRecipientIndex(0);
+                }}
+                className={`py-1.5 rounded-md font-medium transition cursor-pointer text-center truncate ${
+                  statusFilter === 'skipped'
+                    ? 'bg-amber-600 text-white font-bold shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                }`}
+              >
+                {isAr ? 'متخطى' : 'Skipped'}
               </button>
             </div>
           </div>
         </div>
+
+        {/* 4. Optional Company Filter + Preset Selection Indicator */}
+        {(availableCompanies.length > 0 || presetTargetIds || categoryFilter !== 'all' || countryFilter !== 'all' || companyFilter !== 'all') && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+            {availableCompanies.length > 0 && (
+              <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                <Building2 className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  {isAr ? 'الجهة:' : 'Company:'}
+                </span>
+                <select
+                  value={companyFilter}
+                  onChange={(e) => {
+                    setCompanyFilter(e.target.value);
+                    setSelectedRecipientIndex(0);
+                  }}
+                  className="bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs font-medium outline-hidden cursor-pointer max-w-[180px]"
+                >
+                  <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    {isAr ? 'جميع الجهات' : 'All Companies'} ({availableCompanies.length})
+                  </option>
+                  {availableCompanies.map((comp) => (
+                    <option key={comp.name} value={comp.name} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      {comp.name} ({comp.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {presetTargetIds && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold">
+                <span>{isAr ? `مجموعة محددة (${presetTargetIds.length})` : `Selected group (${presetTargetIds.length})`}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPresetTargetIds(null);
+                    onClearPreset?.();
+                  }}
+                  className="hover:text-red-500 cursor-pointer font-bold"
+                >
+                  ✕
+                </button>
+              </span>
+            )}
+
+            {(categoryFilter !== 'all' || countryFilter !== 'all' || companyFilter !== 'all' || presetTargetIds) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryFilter('all');
+                  setCountryFilter('all');
+                  setCompanyFilter('all');
+                  setPresetTargetIds(null);
+                  onClearPreset?.();
+                  setSelectedRecipientIndex(0);
+                }}
+                className="px-2.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 dark:bg-red-950/40 rounded-lg cursor-pointer transition"
+              >
+                {isAr ? 'إعادة ضبط الفلاتر' : 'Reset Filters'}
+              </button>
+            )}
+          </div>
+        )}
 
         {matchingSegmentTemplates.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">

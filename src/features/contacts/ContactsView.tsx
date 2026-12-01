@@ -1,5 +1,20 @@
 import React, { useState, useMemo } from 'react';
-import { Search, Trash2, CheckCircle2, XCircle, Copy, UserCheck, CloudUpload, RefreshCw, Tag, Globe } from 'lucide-react';
+import {
+  Search,
+  Trash2,
+  CheckCircle2,
+  XCircle,
+  Copy,
+  UserCheck,
+  CloudUpload,
+  RefreshCw,
+  Tag,
+  Globe,
+  Building2,
+  Plus,
+  Send,
+  FilterX,
+} from 'lucide-react';
 import { useSettings } from '../../context/SettingsContext';
 import { Contact } from '../../types';
 import { replaceAllGoogleSheetsContacts } from '../../lib/sheets';
@@ -8,11 +23,20 @@ import { getCountryInfo } from '../../lib/phone';
 interface ContactsViewProps {
   contacts: Contact[];
   onDeleteContact: (id: string) => void;
-  onClearAll: () => void;
+  onClearAll: () => Promise<void> | void;
   onOpenImport: () => void;
   onToggleExclude: (id: string) => void;
   onSyncFromSheets?: () => Promise<void>;
   onUpdateContactCategory?: (contactId: string, newCategory: string) => void;
+  onBulkUpdateCategory?: (contactIds: string[], newCategory: string) => Promise<void> | void;
+  onBulkDeleteContacts?: (contactIds: string[]) => Promise<void> | void;
+  onAddCategory?: (category: string) => void;
+  onSendToSegment?: (preset: {
+    category?: string;
+    country?: string;
+    status?: 'unsent' | 'all' | 'sent' | 'skipped';
+    targetIds?: string[];
+  }) => void;
   existingCategories?: string[];
 }
 
@@ -24,13 +48,24 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   onToggleExclude,
   onSyncFromSheets,
   onUpdateContactCategory,
+  onBulkUpdateCategory,
+  onBulkDeleteContacts,
+  onAddCategory,
+  onSendToSegment,
   existingCategories = ['عام', 'عيادات', 'ملابس وأحذية', 'مطاعم', 'عقارات', 'خدمات'],
 }) => {
   const { settings, t } = useSettings();
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterType, setFilterType] = useState<'all' | 'valid' | 'invalid' | 'duplicates' | 'unsent' | 'sent'>('all');
+  const [filterType, setFilterType] = useState<
+    'all' | 'valid' | 'invalid' | 'duplicates' | 'unsent' | 'sent' | 'skipped' | 'excluded' | 'active'
+  >('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [countryFilter, setCountryFilter] = useState<string>('all');
+  const [companyFilter, setCompanyFilter] = useState<string>('all');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkCategory, setBulkCategory] = useState<string>('');
+  const [showNewCatInput, setShowNewCatInput] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
   const [page, setPage] = useState(1);
   const pageSize = 50;
 
@@ -59,20 +94,38 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     }));
   }, [contacts]);
 
+  // Extract companies dynamically
+  const allCompanies = useMemo(() => {
+    const companyMap = new Map<string, number>();
+    contacts.forEach((c) => {
+      const comp = c.company?.trim();
+      if (comp) {
+        companyMap.set(comp, (companyMap.get(comp) || 0) + 1);
+      }
+    });
+    return Array.from(companyMap.entries()).map(([name, count]) => ({ name, count }));
+  }, [contacts]);
+
   const filteredContacts = useMemo(() => {
     return contacts.filter((c) => {
       // Filter tab
       if (filterType === 'valid' && !c.isValidPhone) return false;
       if (filterType === 'invalid' && c.isValidPhone) return false;
       if (filterType === 'duplicates' && !c.isDuplicate) return false;
-      if (filterType === 'unsent' && c.messagingStatus === 'sent') return false;
+      if (filterType === 'unsent' && (c.messagingStatus === 'sent' || c.messagingStatus === 'skipped')) return false;
       if (filterType === 'sent' && c.messagingStatus !== 'sent') return false;
+      if (filterType === 'skipped' && c.messagingStatus !== 'skipped') return false;
+      if (filterType === 'excluded' && !c.excludedFromSession) return false;
+      if (filterType === 'active' && (!c.isValidPhone || c.excludedFromSession)) return false;
 
       // Category filter
       if (categoryFilter !== 'all' && (c.category || 'عام') !== categoryFilter) return false;
 
       // Country filter
       if (countryFilter !== 'all' && (c.countryCode || '').toUpperCase() !== countryFilter.toUpperCase()) return false;
+
+      // Company filter
+      if (companyFilter !== 'all' && (c.company?.trim() || '') !== companyFilter) return false;
 
       // Search query
       if (!searchTerm) return true;
@@ -82,10 +135,12 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         c.originalPhone.toLowerCase().includes(q) ||
         c.normalizedPhone.toLowerCase().includes(q) ||
         (c.company && c.company.toLowerCase().includes(q)) ||
-        (c.category && c.category.toLowerCase().includes(q))
+        (c.email && c.email.toLowerCase().includes(q)) ||
+        (c.category && c.category.toLowerCase().includes(q)) ||
+        Object.values(c.customFields || {}).some((v) => String(v).toLowerCase().includes(q))
       );
     });
-  }, [contacts, filterType, categoryFilter, countryFilter, searchTerm]);
+  }, [contacts, filterType, categoryFilter, countryFilter, companyFilter, searchTerm]);
 
   const totalPages = Math.ceil(filteredContacts.length / pageSize) || 1;
   const currentPage = Math.min(page, totalPages);
@@ -187,12 +242,27 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
 
           {contacts.length > 0 && (
             <button
-              onClick={() => {
-                if (window.confirm(t.contacts.confirmClear)) {
-                  onClearAll();
+              disabled={isSyncing}
+              onClick={async () => {
+                if (!window.confirm(t.contacts.confirmClear)) return;
+                setIsSyncing(true);
+                setSyncStatus(null);
+                try {
+                  await onClearAll();
+                  setSelectedIds([]);
+                  setSyncStatus(
+                    isAr
+                      ? 'تم مسح جميع جهات الاتصال محلياً ومن Google Sheets بنجاح!'
+                      : 'All contacts cleared locally and from Google Sheets!'
+                  );
+                  setTimeout(() => setSyncStatus(null), 5000);
+                } catch (e: any) {
+                  alert(e?.message || (isAr ? 'حدث خطأ أثناء مسح البيانات من Google Sheets' : 'Failed to clear Google Sheets'));
+                } finally {
+                  setIsSyncing(false);
                 }
               }}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:hover:bg-red-900/50 rounded-xl transition cursor-pointer min-h-[44px]"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:hover:bg-red-900/50 rounded-xl transition cursor-pointer disabled:opacity-50 min-h-[44px]"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>{t.contacts.clearAll}</span>
@@ -302,7 +372,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
               }`}
             >
-              {isAr ? 'لم يُرسل' : 'Unsent'} ({contacts.filter((c) => c.messagingStatus !== 'sent').length})
+              {isAr ? 'لم يُرسل' : 'Unsent'} ({contacts.filter((c) => c.messagingStatus !== 'sent' && c.messagingStatus !== 'skipped').length})
             </button>
 
             <button
@@ -318,10 +388,52 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
             >
               {isAr ? 'تم الإرسال' : 'Sent'} ({contacts.filter((c) => c.messagingStatus === 'sent').length})
             </button>
+
+            <button
+              onClick={() => {
+                setFilterType('skipped');
+                setPage(1);
+              }}
+              className={`whitespace-nowrap shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition ${
+                filterType === 'skipped'
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {isAr ? 'تم التخطي' : 'Skipped'} ({contacts.filter((c) => c.messagingStatus === 'skipped').length})
+            </button>
+
+            <button
+              onClick={() => {
+                setFilterType('excluded');
+                setPage(1);
+              }}
+              className={`whitespace-nowrap shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition ${
+                filterType === 'excluded'
+                  ? 'bg-purple-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {isAr ? 'مستبعد' : 'Excluded'} ({contacts.filter((c) => c.excludedFromSession).length})
+            </button>
+
+            <button
+              onClick={() => {
+                setFilterType('active');
+                setPage(1);
+              }}
+              className={`whitespace-nowrap shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition ${
+                filterType === 'active'
+                  ? 'bg-teal-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {isAr ? 'جاهز للإرسال' : 'Ready'} ({contacts.filter((c) => c.isValidPhone && !c.excludedFromSession).length})
+            </button>
           </div>
         </div>
 
-        {/* Segment Filters: Category & Country */}
+        {/* Segment Filters: Category, Country, Company & Quick Add Category */}
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 w-full text-xs">
           {/* Category Dropdown */}
           <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
@@ -372,27 +484,234 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
             </select>
           </div>
 
-          {(categoryFilter !== 'all' || countryFilter !== 'all') && (
+          {/* Company Dropdown */}
+          {allCompanies.length > 0 && (
+            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+              <Building2 className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+              <span className="text-slate-500 text-[11px] font-medium">{isAr ? 'الجهة:' : 'Company:'}</span>
+              <select
+                value={companyFilter}
+                onChange={(e) => {
+                  setCompanyFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-slate-100 outline-hidden cursor-pointer max-w-[160px]"
+              >
+                <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  {isAr ? 'جميع الجهات' : 'All Companies'} ({allCompanies.length})
+                </option>
+                {allCompanies.map((comp) => (
+                  <option key={comp.name} value={comp.name} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    {comp.name} ({comp.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Quick Add New Category */}
+          {onAddCategory && (
+            !showNewCatInput ? (
+              <button
+                type="button"
+                onClick={() => setShowNewCatInput(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 rounded-lg border border-emerald-200 dark:border-emerald-800 cursor-pointer transition"
+              >
+                <Plus className="w-3 h-3" />
+                <span>{isAr ? 'تصنيف جديد' : 'New Category'}</span>
+              </button>
+            ) : (
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  autoFocus
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newCatName.trim()) {
+                      onAddCategory(newCatName.trim());
+                      setBulkCategory(newCatName.trim());
+                      setNewCatName('');
+                      setShowNewCatInput(false);
+                    }
+                  }}
+                  placeholder={isAr ? 'اسم التصنيف...' : 'Category name...'}
+                  className="bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-emerald-500 rounded-lg px-2 py-1 text-xs outline-hidden w-32"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (newCatName.trim()) {
+                      onAddCategory(newCatName.trim());
+                      setBulkCategory(newCatName.trim());
+                    }
+                    setNewCatName('');
+                    setShowNewCatInput(false);
+                  }}
+                  className="px-2 py-1 text-[11px] font-bold bg-emerald-600 text-white rounded-lg cursor-pointer"
+                >
+                  {isAr ? 'حفظ' : 'Add'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewCatName('');
+                    setShowNewCatInput(false);
+                  }}
+                  className="px-1.5 py-1 text-[11px] text-slate-500 hover:text-slate-700 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )
+          )}
+
+          {(categoryFilter !== 'all' || countryFilter !== 'all' || companyFilter !== 'all' || filterType !== 'all' || searchTerm) && (
             <button
               onClick={() => {
                 setCategoryFilter('all');
                 setCountryFilter('all');
+                setCompanyFilter('all');
+                setFilterType('all');
+                setSearchTerm('');
                 setPage(1);
               }}
-              className="px-2.5 py-1 text-[11px] font-medium text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 dark:bg-red-950/40 rounded-lg cursor-pointer transition"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 dark:bg-red-950/40 rounded-lg cursor-pointer transition"
             >
-              {isAr ? 'إلغاء فلاتر التصنيف' : 'Clear Segment Filters'}
+              <FilterX className="w-3 h-3" />
+              <span>{isAr ? 'إعادة ضبط كل الفلاتر' : 'Reset All Filters'}</span>
             </button>
           )}
 
-          <span className="text-slate-400 text-[11px] mr-auto rtl:mr-0 rtl:ml-auto">
-            {isAr ? (
-              <>المطابق: <strong className="text-emerald-600">{filteredContacts.length}</strong> من {contacts.length}</>
-            ) : (
-              <>Matching: <strong className="text-emerald-600">{filteredContacts.length}</strong> of {contacts.length}</>
+          <div className="flex items-center gap-2 mr-auto rtl:mr-0 rtl:ml-auto">
+            <span className="text-slate-400 text-[11px]">
+              {isAr ? (
+                <>المطابق: <strong className="text-emerald-600">{filteredContacts.length}</strong> من {contacts.length}</>
+              ) : (
+                <>Matching: <strong className="text-emerald-600">{filteredContacts.length}</strong> of {contacts.length}</>
+              )}
+            </span>
+
+            {onSendToSegment && filteredContacts.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSendToSegment({
+                    category: categoryFilter !== 'all' ? categoryFilter : undefined,
+                    country: countryFilter !== 'all' ? countryFilter : undefined,
+                    status:
+                      filterType === 'sent'
+                        ? 'sent'
+                        : filterType === 'skipped'
+                          ? 'skipped'
+                          : filterType === 'unsent'
+                            ? 'unsent'
+                            : 'all',
+                    targetIds: selectedIds.length > 0 ? selectedIds : undefined,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer transition"
+              >
+                <Send className="w-3 h-3" />
+                <span>
+                  {selectedIds.length > 0
+                    ? (isAr ? `إرسال للمحددين (${selectedIds.length})` : `Message Selected (${selectedIds.length})`)
+                    : (isAr ? `إرسال للمطابقين (${filteredContacts.length})` : `Message Matching (${filteredContacts.length})`)}
+                </span>
+              </button>
             )}
-          </span>
+          </div>
         </div>
+
+        {/* Bulk Actions Bar (shown when contacts are selected or filtered) */}
+        {(selectedIds.length > 0 || (filteredContacts.length > 0 && onBulkUpdateCategory)) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs bg-slate-50/70 dark:bg-slate-800/40 -mx-4 px-4 -mb-4 pb-3 rounded-b-xl">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={paginatedContacts.length > 0 && paginatedContacts.every((c) => selectedIds.includes(c.id))}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      const next = Array.from(new Set([...selectedIds, ...paginatedContacts.map((c) => c.id)]));
+                      setSelectedIds(next);
+                    } else {
+                      const pageSet = new Set(paginatedContacts.map((c) => c.id));
+                      setSelectedIds(selectedIds.filter((id) => !pageSet.has(id)));
+                    }
+                  }}
+                  className="w-3.5 h-3.5 rounded text-emerald-600 cursor-pointer"
+                />
+                <span>{isAr ? 'تحديد الصفحة' : 'Select Page'}</span>
+              </label>
+
+              {filteredContacts.length > paginatedContacts.length && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(filteredContacts.map((c) => c.id))}
+                  className="text-[11px] font-semibold text-emerald-600 hover:underline cursor-pointer"
+                >
+                  {isAr ? `تحديد كل المطابقين (${filteredContacts.length})` : `Select All Matching (${filteredContacts.length})`}
+                </button>
+              )}
+
+              {selectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="text-[11px] text-slate-500 hover:text-slate-700 cursor-pointer"
+                >
+                  {isAr ? `إلغاء التحديد (${selectedIds.length})` : `Clear Selection (${selectedIds.length})`}
+                </button>
+              )}
+            </div>
+
+            {onBulkUpdateCategory && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  value={bulkCategory || allCategories[0] || 'عام'}
+                  onChange={(e) => setBulkCategory(e.target.value)}
+                  className="bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-[11px] font-semibold outline-hidden cursor-pointer"
+                >
+                  {allCategories.map((cat) => (
+                    <option key={cat} value={cat} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                      🏷️ {cat}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetCat = bulkCategory || allCategories[0] || 'عام';
+                    const targetIds = selectedIds.length > 0 ? selectedIds : filteredContacts.map((c) => c.id);
+                    onBulkUpdateCategory(targetIds, targetCat);
+                    setSelectedIds([]);
+                  }}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer transition"
+                >
+                  {selectedIds.length > 0
+                    ? (isAr ? `نقل المحددين (${selectedIds.length})` : `Move Selected (${selectedIds.length})`)
+                    : (isAr ? `نقل كل المطابقين (${filteredContacts.length})` : `Move All Matching (${filteredContacts.length})`)}
+                </button>
+
+                {selectedIds.length > 0 && onBulkDeleteContacts && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm(isAr ? `حذف ${selectedIds.length} جهة اتصال محددة؟` : `Delete ${selectedIds.length} selected contacts?`)) {
+                        onBulkDeleteContacts(selectedIds);
+                        setSelectedIds([]);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-red-600 hover:bg-red-700 text-white cursor-pointer transition"
+                  >
+                    {isAr ? `حذف المحددين (${selectedIds.length})` : `Delete (${selectedIds.length})`}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Contacts Table & Mobile Card List */}
@@ -402,6 +721,21 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
           <table className="w-full text-xs text-left rtl:text-right text-slate-600 dark:text-slate-300">
             <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 uppercase font-semibold border-b border-slate-200 dark:border-slate-800">
               <tr>
+                <th className="p-3 w-8">
+                  <input
+                    type="checkbox"
+                    checked={paginatedContacts.length > 0 && paginatedContacts.every((c) => selectedIds.includes(c.id))}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSelectedIds(Array.from(new Set([...selectedIds, ...paginatedContacts.map((c) => c.id)])));
+                      } else {
+                        const pageSet = new Set(paginatedContacts.map((c) => c.id));
+                        setSelectedIds(selectedIds.filter((id) => !pageSet.has(id)));
+                      }
+                    }}
+                    className="w-3.5 h-3.5 rounded text-emerald-600 cursor-pointer"
+                  />
+                </th>
                 <th className="p-3">#</th>
                 <th className="p-3">{t.contacts.name}</th>
                 <th className="p-3">{isAr ? 'التصنيف' : 'Category'}</th>
@@ -415,7 +749,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {paginatedContacts.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-8 text-center text-slate-400">
+                  <td colSpan={9} className="p-8 text-center text-slate-400">
                     {t.contacts.noContacts}
                   </td>
                 </tr>
@@ -423,13 +757,28 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                 paginatedContacts.map((contact, index) => {
                   const itemNumber = (currentPage - 1) * pageSize + index + 1;
                   const countryInfo = getCountryInfo(contact.countryCode);
+                  const isSelected = selectedIds.includes(contact.id);
                   return (
                     <tr
                       key={contact.id}
                       className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 transition ${
                         contact.excludedFromSession ? 'opacity-50' : ''
-                      }`}
+                      } ${isSelected ? 'bg-emerald-50/40 dark:bg-emerald-950/20' : ''}`}
                     >
+                      <td className="p-3">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedIds((prev) => [...prev, contact.id]);
+                            } else {
+                              setSelectedIds((prev) => prev.filter((id) => id !== contact.id));
+                            }
+                          }}
+                          className="w-3.5 h-3.5 rounded text-emerald-600 cursor-pointer"
+                        />
+                      </td>
                       <td className="p-3 text-slate-400">{itemNumber}</td>
                       <td className="p-3 font-medium text-slate-900 dark:text-white">
                         {contact.name || '—'}
@@ -486,7 +835,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-400"
                             >
                               <XCircle className="w-3 h-3" />
-                              {contact.phoneStatus}
+                              {isAr ? 'غير صالح' : 'Invalid'}
                             </span>
                           )}
 
@@ -562,6 +911,18 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(contact.id)}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedIds((prev) => [...prev, contact.id]);
+                          } else {
+                            setSelectedIds((prev) => prev.filter((id) => id !== contact.id));
+                          }
+                        }}
+                        className="w-4 h-4 rounded text-emerald-600 cursor-pointer shrink-0"
+                      />
                       <span className="text-[11px] font-mono text-slate-400 shrink-0">
                         #{itemNumber}
                       </span>

@@ -39,6 +39,7 @@ import {
 import { renderTemplate } from './lib/template';
 import {
   fetchContactsFromGoogleSheets,
+  fetchContactsWithStatusFromGoogleSheets,
   syncToGoogleSheets,
   replaceAllGoogleSheetsContacts,
   clearGoogleSheetsContacts,
@@ -61,10 +62,17 @@ export function AppContent() {
   const [session, setSession] = useState<CampaignSession | null>(null);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [categories, setCategories] = useState<string[]>(() => getSavedCategories());
+  const [composerPreset, setComposerPreset] = useState<{
+    category?: string;
+    country?: string;
+    status?: 'unsent' | 'all' | 'sent' | 'skipped';
+    targetIds?: string[];
+  } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   // Refs to prevent overlapping syncs and stale closures
   const isSyncingRef = useRef(false);
+  const isClearingRef = useRef(false);
   const contactsRef = useRef<Contact[]>(contacts);
   const templatesRef = useRef<MessageTemplate[]>(templates);
   const sessionRef = useRef<CampaignSession | null>(session);
@@ -82,40 +90,52 @@ export function AppContent() {
   // Remote synchronization function for contacts and active campaign sessions
   const refreshRemoteData = async () => {
     const settings = getSettings();
-    if (!settings.googleAppsScriptUrl || isSyncingRef.current) return;
+    if (!settings.googleAppsScriptUrl || isSyncingRef.current || isClearingRef.current) return;
 
     isSyncingRef.current = true;
     try {
       // 1. Fetch remote contacts
-      const remoteContacts = await fetchContactsFromGoogleSheets(settings.googleAppsScriptUrl);
-      if (remoteContacts && remoteContacts.length > 0) {
-        const map = new Map<string, Contact>();
-        remoteContacts.forEach((c) => map.set(c.normalizedPhone || c.id, c));
-        contactsRef.current.forEach((c) => {
-          const key = c.normalizedPhone || c.id;
-          const remote = map.get(key);
-          if (remote) {
-            map.set(key, {
-              ...remote,
-              category: c.category || remote.category,
-              excludedFromSession:
-                c.excludedFromSession !== undefined
-                  ? c.excludedFromSession
-                  : remote.excludedFromSession,
-              messagingStatus:
-                c.messagingStatus && c.messagingStatus !== 'unsent'
-                  ? c.messagingStatus
-                  : remote.messagingStatus,
-              sentAt: c.sentAt ?? remote.sentAt,
-            });
-          } else if (c.messagingStatus === 'sent') {
-            map.set(key, c);
-          }
-        });
-        const merged = Array.from(map.values());
-        contactsRef.current = merged;
-        setContacts(merged);
-        await saveContacts(merged).catch(() => {});
+      const remoteContactsRes = await fetchContactsWithStatusFromGoogleSheets(
+        settings.googleAppsScriptUrl
+      );
+      if (isClearingRef.current) return;
+
+      if (remoteContactsRes.status === 'ok') {
+        const remoteContacts = remoteContactsRes.contacts;
+        if (remoteContacts.length === 0 && contactsRef.current.length > 0) {
+          // Remote sheet was explicitly cleared from another device/browser
+          contactsRef.current = [];
+          setContacts([]);
+          await clearAllContacts().catch(() => {});
+        } else if (remoteContacts.length > 0) {
+          const map = new Map<string, Contact>();
+          remoteContacts.forEach((c) => map.set(c.normalizedPhone || c.id, c));
+          contactsRef.current.forEach((c) => {
+            const key = c.normalizedPhone || c.id;
+            const remote = map.get(key);
+            if (remote) {
+              map.set(key, {
+                ...remote,
+                category: c.category || remote.category,
+                excludedFromSession:
+                  c.excludedFromSession !== undefined
+                    ? c.excludedFromSession
+                    : remote.excludedFromSession,
+                messagingStatus:
+                  c.messagingStatus && c.messagingStatus !== 'unsent'
+                    ? c.messagingStatus
+                    : remote.messagingStatus,
+                sentAt: c.sentAt ?? remote.sentAt,
+              });
+            } else if (c.messagingStatus === 'sent') {
+              map.set(key, c);
+            }
+          });
+          const merged = Array.from(map.values());
+          contactsRef.current = merged;
+          setContacts(merged);
+          await saveContacts(merged).catch(() => {});
+        }
       }
 
       // 2. Fetch remote active session & queue
@@ -307,14 +327,60 @@ export function AppContent() {
   };
 
   const handleClearAllContacts = async () => {
-    contactsRef.current = [];
-    setContacts([]);
-    await clearAllContacts();
+    isClearingRef.current = true;
+    try {
+      contactsRef.current = [];
+      setContacts([]);
+      await clearAllContacts();
 
+      const settings = getSettings();
+      if (settings.googleAppsScriptUrl) {
+        const res = await clearGoogleSheetsContacts(settings.googleAppsScriptUrl);
+        if (!res.success) {
+          throw new Error(res.message || 'فشل مسح جهات الاتصال من Google Sheets');
+        }
+      }
+    } finally {
+      isClearingRef.current = false;
+    }
+  };
+
+  const handleBulkUpdateCategory = async (ids: string[], newCategory: string) => {
+    const trimmed = newCategory.trim();
+    if (!trimmed || ids.length === 0) return;
+    handleAddCategory(trimmed);
+    const idSet = new Set(ids);
+    const updatedContacts: Contact[] = [];
+    const nextAll = contactsRef.current.map((c) => {
+      if (!idSet.has(c.id)) return c;
+      const u = { ...c, category: trimmed };
+      updatedContacts.push(u);
+      return u;
+    });
+    contactsRef.current = nextAll;
+    setContacts(nextAll);
+    if (updatedContacts.length > 0) {
+      await saveContacts(updatedContacts);
+      const settings = getSettings();
+      if (settings.googleAppsScriptUrl) {
+        syncToGoogleSheets(settings.googleAppsScriptUrl, updatedContacts).catch(() => {});
+      }
+    }
+  };
+
+  const handleBulkDeleteContacts = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const remaining = contactsRef.current.filter((c) => !idSet.has(c.id));
+    contactsRef.current = remaining;
+    setContacts(remaining);
+    for (const id of ids) {
+      await deleteContact(id);
+    }
     const settings = getSettings();
     if (settings.googleAppsScriptUrl) {
-      clearGoogleSheetsContacts(settings.googleAppsScriptUrl).catch((err) =>
-        console.warn('Failed to clear remote Google Sheets:', err)
+      replaceAllGoogleSheetsContacts(settings.googleAppsScriptUrl, remaining).catch((err) =>
+        console.warn('Failed to sync bulk delete to Google Sheets:', err)
       );
     }
   };
@@ -639,6 +705,13 @@ export function AppContent() {
             onToggleExclude={handleToggleExcludeContact}
             onSyncFromSheets={handleSyncFromSheets}
             onUpdateContactCategory={handleUpdateContactCategory}
+            onBulkUpdateCategory={handleBulkUpdateCategory}
+            onBulkDeleteContacts={handleBulkDeleteContacts}
+            onAddCategory={handleAddCategory}
+            onSendToSegment={(preset) => {
+              setComposerPreset(preset);
+              setCurrentTab('composer');
+            }}
             existingCategories={categories}
           />
         )}
@@ -647,6 +720,10 @@ export function AppContent() {
           <MessageComposer
             contacts={contacts}
             templates={templates}
+            existingCategories={categories}
+            initialPreset={composerPreset}
+            onClearPreset={() => setComposerPreset(null)}
+            onAddCategory={handleAddCategory}
             onSaveTemplate={handleSaveTemplate}
             onDeleteTemplate={handleDeleteTemplate}
             onStartSessionWithTemplate={handleStartSession}
