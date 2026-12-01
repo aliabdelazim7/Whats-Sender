@@ -106,9 +106,33 @@ export interface CloudSnapshot {
   queue: QueueItem[];
 }
 
+async function fetchAllPaginated<T>(
+  buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>
+): Promise<T[]> {
+  const pageSize = 1000;
+  const all: T[] = [];
+  let offset = 0;
+  while (true) {
+    const { data, error } = await buildQuery(offset, offset + pageSize - 1);
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+    all.push(...data);
+    if (data.length < pageSize) break;
+    offset += pageSize;
+  }
+  return all;
+}
+
 export async function fetchAllCloudData(userId: string): Promise<CloudSnapshot> {
-  const [contactsRes, templatesRes, categoriesRes, sessionsRes] = await Promise.all([
-    supabase.from('contacts').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+  const [contactRows, templatesRes, categoriesRes, sessionsRes] = await Promise.all([
+    fetchAllPaginated<any>((from, to) =>
+      supabase
+        .from('contacts')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .range(from, to)
+    ),
     supabase.from('templates').select('*').eq('user_id', userId).order('updated_at', { ascending: false }),
     supabase.from('categories').select('name').eq('user_id', userId).order('created_at', { ascending: true }),
     supabase
@@ -119,7 +143,6 @@ export async function fetchAllCloudData(userId: string): Promise<CloudSnapshot> 
       .limit(1),
   ]);
 
-  if (contactsRes.error) throw contactsRes.error;
   if (templatesRes.error) throw templatesRes.error;
   if (categoriesRes.error) throw categoriesRes.error;
   if (sessionsRes.error) throw sessionsRes.error;
@@ -129,17 +152,19 @@ export async function fetchAllCloudData(userId: string): Promise<CloudSnapshot> 
 
   let queue: QueueItem[] = [];
   if (session) {
-    const queueRes = await supabase
-      .from('queue_items')
-      .select('*')
-      .eq('user_id', userId)
-      .eq('session_id', session.id);
-    if (queueRes.error) throw queueRes.error;
-    queue = (queueRes.data || []).map(mapRowToQueueItem);
+    const queueRows = await fetchAllPaginated<any>((from, to) =>
+      supabase
+        .from('queue_items')
+        .select('*')
+        .eq('user_id', userId)
+        .eq('session_id', session.id)
+        .range(from, to)
+    );
+    queue = queueRows.map(mapRowToQueueItem);
   }
 
   return {
-    contacts: (contactsRes.data || []).map(mapRowToContact),
+    contacts: contactRows.map(mapRowToContact),
     templates: (templatesRes.data || []).map(mapRowToTemplate),
     categories: (categoriesRes.data || []).map((c: any) => String(c.name)).filter(Boolean),
     session,
