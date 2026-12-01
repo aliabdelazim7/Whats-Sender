@@ -30,7 +30,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateTab,
   onResetSession,
 }) => {
-  const { t } = useSettings();
+  const { settings, t } = useSettings();
+  const isAr = settings.language === 'ar';
 
   const totalContacts = contacts.length;
   const validContacts = contacts.filter((c) => c.isValidPhone).length;
@@ -38,7 +39,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const duplicateContacts = contacts.filter((c) => c.isDuplicate).length;
 
   const sessionRemaining = session
-    ? queue.length - (session.currentIndex + 1)
+    ? queue.filter((q) => q.status === 'pending' || q.status === 'opened' || q.status === 'ready').length
     : 0;
   const contactsSentCount = contacts.filter((c) => c.messagingStatus === 'sent').length;
   const queueConfirmed = queue.filter((q) => q.status === 'confirmed_sent').length;
@@ -113,8 +114,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
             {t.dashboard.title}
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Real-time contact audit and manual sending session tracking
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            {isAr
+              ? 'تدقيق جهات الاتصال الفوري ومتابعة جلسات الإرسال اليدوي'
+              : 'Real-time contact audit and manual sending session tracking'}
           </p>
         </div>
 
@@ -127,7 +130,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
           <button
             onClick={() => onNavigateTab('composer')}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 rounded-xl transition cursor-pointer min-h-[44px]"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl transition cursor-pointer min-h-[44px]"
           >
             <span>{t.dashboard.composeMessage}</span>
           </button>
@@ -162,11 +165,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="bg-gradient-to-r from-emerald-600 to-teal-700 text-white rounded-2xl p-4 sm:p-6 shadow-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/20 uppercase tracking-wider">
-              Active Session
+              {isAr ? 'جلسة نشطة' : 'Active Session'}
             </span>
             <h3 className="text-base sm:text-lg font-bold">{session.name}</h3>
             <p className="text-xs text-white/80">
-              Progress: {session.currentIndex + 1} of {session.totalCount} recipients processed
+              {isAr
+                ? `التقدم: تم معالجة ${session.currentIndex + 1} من أصل ${session.totalCount} مستلم`
+                : `Progress: ${session.currentIndex + 1} of ${session.totalCount} recipients processed`}
             </p>
           </div>
 
@@ -176,9 +181,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 type="button"
                 onClick={onResetSession}
                 className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-white transition cursor-pointer min-h-[44px] border border-white/20"
-                title="إنهاء الجلسة وإلغاؤها"
+                title={isAr ? 'إنهاء الجلسة وإلغاؤها' : 'End and cancel session'}
               >
-                <span>إنهاء الجلسة</span>
+                <span>{isAr ? 'إنهاء الجلسة' : 'End Session'}</span>
               </button>
             )}
             <button
@@ -186,7 +191,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-white text-emerald-800 hover:bg-emerald-50 transition cursor-pointer shadow-sm min-h-[44px]"
             >
               <span>{t.sessions.resumeSession}</span>
-              <ArrowUpRight className="w-4 h-4 rtl:rotate-90" />
+              <ArrowUpRight className="w-4 h-4 rtl:-scale-x-100" />
             </button>
           </div>
         </div>

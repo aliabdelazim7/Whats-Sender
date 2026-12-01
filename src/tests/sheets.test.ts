@@ -189,11 +189,55 @@ describe('Google Sheets Two-Way Sync Module', () => {
     } as any);
 
     const data = await fetchSessionFromGoogleSheets('https://mock-script.com/exec');
+    expect(data.status).toBe('ok');
     expect(data.session).not.toBeNull();
     expect(data.session?.name).toBe('Remote Campaign');
     expect(data.session?.currentIndex).toBe(1);
     expect(data.queue.length).toBe(1);
     expect(data.queue[0].status).toBe('confirmed_sent');
+  });
+
+  it('returns status ok with null session when remote has no active session', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      text: async () => JSON.stringify({ status: 'success', session: null, queue: [] }),
+    } as any);
+
+    const data = await fetchSessionFromGoogleSheets('https://mock-script.com/exec');
+    expect(data.status).toBe('ok');
+    expect(data.session).toBeNull();
+    expect(data.queue).toEqual([]);
+  });
+
+  it('returns status error from fetchSessionFromGoogleSheets on network failure, HTTP error, or missing URL', async () => {
+    const missingUrl = await fetchSessionFromGoogleSheets('');
+    expect(missingUrl.status).toBe('error');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+    } as any);
+    const httpErr = await fetchSessionFromGoogleSheets('https://mock-script.com/exec');
+    expect(httpErr.status).toBe('error');
+
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Network down'));
+    const netErr = await fetchSessionFromGoogleSheets('https://mock-script.com/exec');
+    expect(netErr.status).toBe('error');
+  });
+
+  it('returns success: false from POST sync helpers on network failure or HTTP error', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Offline'));
+    const netFail = await syncToGoogleSheets('https://mock-script.com/exec', [mockContact]);
+    expect(netFail.success).toBe(false);
+    expect(netFail.message).toBe('Offline');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+    } as any);
+    const httpFail = await syncToGoogleSheets('https://mock-script.com/exec', [mockContact]);
+    expect(httpFail.success).toBe(false);
+    expect(httpFail.message).toContain('503');
   });
 
   it('clears active session in Google Sheets', async () => {

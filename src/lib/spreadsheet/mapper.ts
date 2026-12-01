@@ -5,7 +5,8 @@ export function buildContactsFromRows(
   rows: RawRowData[],
   mapping: ColumnMapping,
   defaultCountry: string = 'EG',
-  defaultCategory: string = 'عام'
+  defaultCategory: string = 'عام',
+  existingNormalizedPhones?: Set<string>
 ): Contact[] {
   const seenPhones = new Map<string, string>(); // normalizedPhone -> firstContactId
   const contacts: Contact[] = [];
@@ -37,6 +38,8 @@ export function buildContactsFromRows(
       if (seenPhones.has(norm.normalized)) {
         isDuplicate = true;
         duplicateOfId = seenPhones.get(norm.normalized);
+      } else if (existingNormalizedPhones?.has(norm.normalized)) {
+        isDuplicate = true;
       } else {
         seenPhones.set(norm.normalized, contactId);
       }

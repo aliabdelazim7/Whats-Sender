@@ -32,7 +32,8 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
   onDeleteTemplate,
   onStartSessionWithTemplate,
 }) => {
-  const { t } = useSettings();
+  const { settings, t } = useSettings();
+  const isAr = settings.language === 'ar';
   const whatsappAdapter = new WhatsAppClickToChatAdapter();
 
   const [title, setTitle] = useState('');
@@ -48,7 +49,8 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
   const [selectedRecipientIndex, setSelectedRecipientIndex] = useState(0);
   const [mobileTab, setMobileTab] = useState<'editor' | 'preview'>('editor');
 
-  // Template Form Category State
+  // Template Form Category & Editing State
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   const [templateCategory, setTemplateCategory] = useState<string>('عام');
   const [isCustomCategory, setIsCustomCategory] = useState<boolean>(false);
   const [customCategoryInput, setCustomCategoryInput] = useState<string>('');
@@ -84,10 +86,20 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
     }
   };
 
-  // Available unique countries
+  // Base eligible contacts respecting validity, exclusion, and statusFilter
+  const baseEligibleContacts = useMemo(() => {
+    return contacts.filter((c) => {
+      if (!c.isValidPhone || c.excludedFromSession) return false;
+      if (statusFilter === 'unsent' && c.messagingStatus === 'sent') return false;
+      if (statusFilter === 'sent' && c.messagingStatus !== 'sent') return false;
+      return true;
+    });
+  }, [contacts, statusFilter]);
+
+  // Available unique countries (respecting excludedFromSession and statusFilter)
   const availableCountries = useMemo(() => {
     const countryMap = new Map<string, number>();
-    contacts.forEach((c) => {
+    baseEligibleContacts.forEach((c) => {
       if (c.countryCode) {
         const code = c.countryCode.toUpperCase();
         countryMap.set(code, (countryMap.get(code) || 0) + 1);
@@ -98,24 +110,23 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
       count,
       ...getCountryInfo(code),
     }));
-  }, [contacts]);
+  }, [baseEligibleContacts]);
 
   // Filter contacts eligible for session based on (status + category + country)
   const validContacts = useMemo(() => {
-    return contacts.filter((c) => {
-      if (!c.isValidPhone || c.excludedFromSession) return false;
-      // Status filter
-      if (statusFilter === 'unsent' && c.messagingStatus === 'sent') return false;
-      if (statusFilter === 'sent' && c.messagingStatus !== 'sent') return false;
+    return baseEligibleContacts.filter((c) => {
       // Category filter
       if (categoryFilter !== 'all' && (c.category || 'عام') !== categoryFilter) return false;
       // Country filter
       if (countryFilter !== 'all' && (c.countryCode || '').toUpperCase() !== countryFilter.toUpperCase()) return false;
       return true;
     });
-  }, [contacts, statusFilter, categoryFilter, countryFilter]);
+  }, [baseEligibleContacts, categoryFilter, countryFilter]);
 
-  const currentRecipient = validContacts[selectedRecipientIndex] || validContacts[0];
+  const clampedRecipientIndex =
+    validContacts.length === 0 ? 0 : Math.min(selectedRecipientIndex, validContacts.length - 1);
+
+  const currentRecipient = validContacts[clampedRecipientIndex] || validContacts[0];
 
   const renderResult = currentRecipient
     ? renderTemplate(content, currentRecipient)
@@ -128,7 +139,13 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
   const standardPlaceholders = STANDARD_VARS;
   // Include any custom fields present across contacts
   const customFieldKeys = Array.from(
-    new Set(contacts.flatMap((c) => Object.keys(c.customFields || {})))
+    new Set(
+      contacts.flatMap((c) =>
+        Object.keys(c.customFields || {})
+          .map((k) => k.trim())
+          .filter(Boolean)
+      )
+    )
   );
   const allAvailablePlaceholders = Array.from(
     new Set([...standardPlaceholders, ...customFieldKeys])
@@ -138,21 +155,26 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
     setContent((prev) => `${prev} {{${varName}}}`);
   };
 
-  const handleSave = () => {
+  const handleSave = (saveAsNew = false) => {
     const templateTitle = title.trim() || `Template ${templates.length + 1}`;
     const effectiveCategory = isCustomCategory
       ? (customCategoryInput.trim() || 'عام')
       : (templateCategory || 'عام');
 
-    const newTemplate: MessageTemplate = {
-      id: `tmpl_${Date.now()}`,
+    const existingTemplate = !saveAsNew && editingTemplateId
+      ? templates.find((t) => t.id === editingTemplateId)
+      : undefined;
+
+    const templateToSave: MessageTemplate = {
+      id: existingTemplate ? existingTemplate.id : `tmpl_${Date.now()}`,
       title: templateTitle,
       content,
       category: effectiveCategory,
-      createdAt: Date.now(),
+      createdAt: existingTemplate ? existingTemplate.createdAt : Date.now(),
       updatedAt: Date.now(),
     };
-    onSaveTemplate(newTemplate);
+    onSaveTemplate(templateToSave);
+    setEditingTemplateId(null);
     setTitle('');
     if (isCustomCategory) {
       setIsCustomCategory(false);
@@ -183,22 +205,22 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
-          {validContacts.length > 0 && (
-            <button
-              onClick={() => onStartSessionWithTemplate(content, validContacts)}
-              className={`inline-flex items-center justify-center gap-2 px-5 py-3 sm:py-2.5 text-xs font-bold text-white rounded-xl shadow-xs transition cursor-pointer min-h-[44px] ${
-                statusFilter === 'sent'
-                  ? 'bg-blue-600 hover:bg-blue-700'
-                  : 'bg-emerald-600 hover:bg-emerald-700'
-              }`}
-            >
-              <span>
-                {statusFilter === 'sent'
-                  ? `بدء جلسة متابعة (${validContacts.length})`
-                  : `${t.dashboard.startSession} (${validContacts.length})`}
-              </span>
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={validContacts.length === 0}
+            onClick={() => onStartSessionWithTemplate(content, validContacts)}
+            className={`inline-flex items-center justify-center gap-2 px-5 py-3 sm:py-2.5 text-xs font-bold text-white rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[44px] ${
+              statusFilter === 'sent'
+                ? 'bg-blue-600 hover:bg-blue-700'
+                : 'bg-emerald-600 hover:bg-emerald-700'
+            }`}
+          >
+            <span>
+              {statusFilter === 'sent'
+                ? (isAr ? `بدء جلسة متابعة (${validContacts.length})` : `Start Follow-up (${validContacts.length})`)
+                : `${t.dashboard.startSession} (${validContacts.length})`}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -229,13 +251,15 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                 handleCategoryFilterChange(e.target.value);
                 setSelectedRecipientIndex(0);
               }}
-              className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-xs font-medium"
+              className="w-full bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-xs font-medium"
             >
-              <option value="all">جميع التصنيفات ({contacts.filter((c) => c.isValidPhone).length})</option>
+              <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                جميع التصنيفات ({baseEligibleContacts.length})
+              </option>
               {availableCategories.map((cat) => {
-                const count = contacts.filter((c) => c.isValidPhone && (c.category || 'عام') === cat).length;
+                const count = baseEligibleContacts.filter((c) => (c.category || 'عام') === cat).length;
                 return (
-                  <option key={cat} value={cat}>
+                  <option key={cat} value={cat} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
                     🏷️ {cat} ({count})
                   </option>
                 );
@@ -255,11 +279,13 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                 setCountryFilter(e.target.value);
                 setSelectedRecipientIndex(0);
               }}
-              className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-xs font-medium"
+              className="w-full bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-xs font-medium"
             >
-              <option value="all">جميع الدول ({contacts.filter((c) => c.isValidPhone).length})</option>
+              <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                جميع الدول ({baseEligibleContacts.length})
+              </option>
               {availableCountries.map((c) => (
-                <option key={c.code} value={c.code}>
+                <option key={c.code} value={c.code} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
                   {c.flag} {c.nameAr} ({c.count})
                 </option>
               ))}
@@ -331,9 +357,11 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                 key={tpl.id}
                 type="button"
                 onClick={() => {
+                  setEditingTemplateId(tpl.id);
                   setContent(tpl.content);
                   setTitle(tpl.title);
                   setTemplateCategory(tpl.category || 'عام');
+                  setIsCustomCategory(false);
                 }}
                 className="px-2.5 py-1 text-xs rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 font-medium transition cursor-pointer"
               >
@@ -386,7 +414,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                     placeholder={t.composer.templatePlaceholder}
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs outline-hidden"
+                    className="w-full bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs outline-hidden"
                   />
                 </div>
 
@@ -405,14 +433,16 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                             setTemplateCategory(e.target.value);
                           }
                         }}
-                        className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs font-medium"
+                        className="w-full bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-xs font-medium"
                       >
                         {allKnownCategories.map((cat) => (
-                          <option key={cat} value={cat}>
+                          <option key={cat} value={cat} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
                             🏷️ {cat}
                           </option>
                         ))}
-                        <option value="__new__">+ إنشاء تصنيف جديد...</option>
+                        <option value="__new__" className="bg-white dark:bg-slate-900 text-emerald-600 font-bold">
+                          + إنشاء تصنيف جديد...
+                        </option>
                       </select>
                     </div>
                   ) : (
@@ -423,7 +453,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                         placeholder="اسم التصنيف الجديد (مثلاً: عيادات)..."
                         value={customCategoryInput}
                         onChange={(e) => setCustomCategoryInput(e.target.value)}
-                        className="w-full bg-slate-50 dark:bg-slate-800 border border-emerald-500 rounded-lg px-2.5 py-1.5 text-xs outline-hidden"
+                        className="w-full bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-emerald-500 rounded-lg px-2.5 py-1.5 text-xs outline-hidden"
                       />
                       <button
                         type="button"
@@ -437,15 +467,46 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                 </div>
               </div>
 
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition cursor-pointer shadow-xs"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{t.composer.saveTemplate} (وحفظه بالتصنيف)</span>
-                </button>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {editingTemplateId ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingTemplateId(null);
+                        setTitle('');
+                      }}
+                      className="px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition cursor-pointer"
+                    >
+                      إلغاء التعديل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSave(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-lg transition cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>حفظ كجديد</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSave(false)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition cursor-pointer shadow-xs"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>تحديث القالب</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleSave(false)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition cursor-pointer shadow-xs"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{t.composer.saveTemplate} (وحفظه بالتصنيف)</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -459,6 +520,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                   <button
                     key={varName}
                     type="button"
+                    dir="ltr"
                     onClick={() => insertVariable(varName)}
                     className="px-2.5 py-1 text-xs font-mono font-medium rounded-md bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 transition cursor-pointer"
                   >
@@ -483,7 +545,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
                 dir="auto"
-                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-sm focus:ring-1 focus:ring-emerald-500 outline-hidden leading-relaxed resize-y font-sans"
+                className="w-full bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-sm focus:ring-1 focus:ring-emerald-500 outline-hidden leading-relaxed resize-y font-sans"
               />
             </div>
           </div>
@@ -556,20 +618,32 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           onClick={() => {
+                            setEditingTemplateId(tpl.id);
                             setContent(tpl.content);
                             setTitle(tpl.title);
                             if (tpl.category) {
                               setTemplateCategory(tpl.category);
                             }
+                            setIsCustomCategory(false);
                           }}
                           className="px-2.5 py-1 text-[11px] font-semibold text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded cursor-pointer"
                         >
                           {t.composer.loadTemplate}
                         </button>
                         <button
-                          onClick={() => onDeleteTemplate(tpl.id)}
+                          type="button"
+                          onClick={() => {
+                            const confirmMsg = isAr
+                              ? `هل أنت متأكد من حذف القالب "${tpl.title}"؟`
+                              : `Are you sure you want to delete the template "${tpl.title}"?`;
+                            if (!window.confirm(confirmMsg)) return;
+                            if (editingTemplateId === tpl.id) {
+                              setEditingTemplateId(null);
+                            }
+                            onDeleteTemplate(tpl.id);
+                          }}
                           className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer"
-                          title="حذف القالب"
+                          title={isAr ? 'حذف القالب' : 'Delete template'}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -594,19 +668,19 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
               {validContacts.length > 1 && (
                 <div className="flex items-center gap-2 text-xs">
                   <button
-                    disabled={selectedRecipientIndex <= 0}
-                    onClick={() => setSelectedRecipientIndex((i) => Math.max(0, i - 1))}
+                    disabled={clampedRecipientIndex <= 0}
+                    onClick={() => setSelectedRecipientIndex(Math.max(0, clampedRecipientIndex - 1))}
                     className="p-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
                   >
                     <ChevronLeft className="w-3.5 h-3.5 rtl:rotate-180" />
                   </button>
                   <span className="text-slate-500">
-                    {selectedRecipientIndex + 1} / {validContacts.length}
+                    {clampedRecipientIndex + 1} / {validContacts.length}
                   </span>
                   <button
-                    disabled={selectedRecipientIndex >= validContacts.length - 1}
+                    disabled={clampedRecipientIndex >= validContacts.length - 1}
                     onClick={() =>
-                      setSelectedRecipientIndex((i) => Math.min(validContacts.length - 1, i + 1))
+                      setSelectedRecipientIndex(Math.min(validContacts.length - 1, clampedRecipientIndex + 1))
                     }
                     className="p-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
                   >
@@ -628,7 +702,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-400">Phone:</span>
-                    <span className="font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                    <span dir="ltr" className="font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
                       {currentRecipient.internationalPhone || currentRecipient.normalizedPhone}
                     </span>
                   </div>
@@ -673,7 +747,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
                 <div className="bg-[#e5ddd5] dark:bg-slate-800 p-4 rounded-xl shadow-inner min-h-48 flex flex-col justify-end">
                   <div
                     dir="auto"
-                    className="bg-white dark:bg-slate-700/90 text-slate-900 dark:text-white p-3.5 rounded-lg rounded-tr-none shadow-sm max-w-[88%] self-end text-sm leading-relaxed whitespace-pre-wrap font-sans"
+                    className="bg-white dark:bg-slate-700/90 text-slate-900 dark:text-white p-3.5 rounded-lg rounded-tr-none shadow-sm max-w-[88%] ltr:self-end rtl:self-start text-sm leading-relaxed whitespace-pre-wrap break-words font-sans"
                   >
                     {renderResult.renderedText}
                     <div className="text-[10px] text-slate-400 text-right mt-1.5 flex items-center justify-end gap-1">
@@ -697,7 +771,11 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
               </div>
             ) : (
               <div className="p-8 text-center text-slate-400 text-xs">
-                {t.dashboard.emptyContactsTip}
+                {contacts.length === 0
+                  ? t.dashboard.emptyContactsTip
+                  : (isAr
+                      ? 'لا توجد جهات اتصال مطابقة للفلاتر المحددة حالياً. جرّب تغيير التصنيف أو الدولة أو حالة الإرسال.'
+                      : 'No contacts match the current filters. Try changing the category, country, or status filter.')}
               </div>
             )}
           </div>

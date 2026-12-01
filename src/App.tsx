@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { SettingsProvider } from './context/SettingsContext';
 import { Navbar } from './components/Navbar';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -32,9 +32,11 @@ import {
   saveQueueItems,
   updateQueueItem,
   clearAllData,
+  getSettings,
+  getSavedCategories,
+  saveCategories,
 } from './lib/storage';
 import { renderTemplate } from './lib/template';
-import { getSettings } from './lib/storage';
 import {
   fetchContactsFromGoogleSheets,
   syncToGoogleSheets,
@@ -58,83 +60,117 @@ export function AppContent() {
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
   const [session, setSession] = useState<CampaignSession | null>(null);
   const [queue, setQueue] = useState<QueueItem[]>([]);
-  const [categories, setCategories] = useState<string[]>([
-    'عام',
-    'عيادات',
-    'ملابس وأحذية',
-    'مطاعم',
-    'عقارات',
-    'خدمات',
-  ]);
+  const [categories, setCategories] = useState<string[]>(() => getSavedCategories());
   const [isLoading, setIsLoading] = useState(true);
+
+  // Refs to prevent overlapping syncs and stale closures
+  const isSyncingRef = useRef(false);
+  const contactsRef = useRef<Contact[]>(contacts);
+  const templatesRef = useRef<MessageTemplate[]>(templates);
+  const sessionRef = useRef<CampaignSession | null>(session);
+  const queueRef = useRef<QueueItem[]>(queue);
+  const categoriesRef = useRef<string[]>(categories);
+
+  useEffect(() => {
+    contactsRef.current = contacts;
+    templatesRef.current = templates;
+    sessionRef.current = session;
+    queueRef.current = queue;
+    categoriesRef.current = categories;
+  }, [contacts, templates, session, queue, categories]);
 
   // Remote synchronization function for contacts and active campaign sessions
   const refreshRemoteData = async () => {
     const settings = getSettings();
-    if (!settings.googleAppsScriptUrl) return;
+    if (!settings.googleAppsScriptUrl || isSyncingRef.current) return;
 
+    isSyncingRef.current = true;
     try {
       // 1. Fetch remote contacts
       const remoteContacts = await fetchContactsFromGoogleSheets(settings.googleAppsScriptUrl);
       if (remoteContacts && remoteContacts.length > 0) {
-        setContacts((prev) => {
-          const map = new Map<string, Contact>();
-          remoteContacts.forEach((c) => map.set(c.normalizedPhone || c.id, c));
-          prev.forEach((c) => {
-            const key = c.normalizedPhone || c.id;
-            if (c.messagingStatus === 'sent') {
-              map.set(key, c);
-            }
-          });
-          const merged = Array.from(map.values());
-          saveContacts(merged).catch(() => {});
-          return merged;
+        const map = new Map<string, Contact>();
+        remoteContacts.forEach((c) => map.set(c.normalizedPhone || c.id, c));
+        contactsRef.current.forEach((c) => {
+          const key = c.normalizedPhone || c.id;
+          const remote = map.get(key);
+          if (remote) {
+            map.set(key, {
+              ...remote,
+              category: c.category || remote.category,
+              excludedFromSession:
+                c.excludedFromSession !== undefined
+                  ? c.excludedFromSession
+                  : remote.excludedFromSession,
+              messagingStatus:
+                c.messagingStatus && c.messagingStatus !== 'unsent'
+                  ? c.messagingStatus
+                  : remote.messagingStatus,
+              sentAt: c.sentAt ?? remote.sentAt,
+            });
+          } else if (c.messagingStatus === 'sent') {
+            map.set(key, c);
+          }
         });
+        const merged = Array.from(map.values());
+        contactsRef.current = merged;
+        setContacts(merged);
+        await saveContacts(merged).catch(() => {});
       }
 
       // 2. Fetch remote active session & queue
       const remoteSessionData = await fetchSessionFromGoogleSheets(settings.googleAppsScriptUrl);
-      if (remoteSessionData.session && remoteSessionData.queue && remoteSessionData.queue.length > 0) {
-        setSession((prevSession) => {
-          if (!prevSession || (remoteSessionData.session!.updatedAt >= (prevSession.updatedAt || 0))) {
-            saveSession(remoteSessionData.session!).catch(() => {});
-            saveQueueItems(remoteSessionData.queue).catch(() => {});
-            setQueue(remoteSessionData.queue);
-            return remoteSessionData.session;
-          }
-          return prevSession;
-        });
-      } else if (!remoteSessionData.session) {
+      if (
+        remoteSessionData.status === 'ok' &&
+        remoteSessionData.session &&
+        remoteSessionData.queue &&
+        remoteSessionData.queue.length > 0
+      ) {
+        const prevSession = sessionRef.current;
+        if (!prevSession || remoteSessionData.session.updatedAt >= (prevSession.updatedAt || 0)) {
+          sessionRef.current = remoteSessionData.session;
+          queueRef.current = remoteSessionData.queue;
+          setSession(remoteSessionData.session);
+          setQueue(remoteSessionData.queue);
+          await saveSession(remoteSessionData.session).catch(() => {});
+          await saveQueueItems(remoteSessionData.queue).catch(() => {});
+        }
+      } else if (remoteSessionData.status === 'ok' && !remoteSessionData.session) {
         // If remote explicitly cleared the session, sync locally
-        setSession((prev) => {
-          if (prev && prev.status === 'completed') return prev;
-          if (prev) {
-            deleteSession(prev.id).catch(() => {});
-            setQueue([]);
-            return null;
-          }
-          return null;
-        });
+        const prev = sessionRef.current;
+        if (prev && prev.status !== 'completed') {
+          sessionRef.current = null;
+          queueRef.current = [];
+          setSession(null);
+          setQueue([]);
+          await deleteSession(prev.id).catch(() => {});
+        }
       }
 
       // 3. Fetch remote templates
       const remoteTemplates = await fetchTemplatesFromGoogleSheets(settings.googleAppsScriptUrl);
       if (remoteTemplates && remoteTemplates.length > 0) {
-        setTemplates((prev) => {
-          const map = new Map<string, MessageTemplate>();
-          prev.forEach((t) => map.set(t.id, t));
-          remoteTemplates.forEach((t) => {
-            const existing = map.get(t.id);
-            if (!existing || t.updatedAt >= (existing.updatedAt || 0)) {
-              map.set(t.id, t);
-              saveTemplate(t).catch(() => {});
-            }
-          });
-          return Array.from(map.values());
+        const map = new Map<string, MessageTemplate>();
+        templatesRef.current.forEach((t) => map.set(t.id, t));
+        const toSave: MessageTemplate[] = [];
+        remoteTemplates.forEach((t) => {
+          const existing = map.get(t.id);
+          if (!existing || t.updatedAt >= (existing.updatedAt || 0)) {
+            map.set(t.id, t);
+            toSave.push(t);
+          }
         });
+        const mergedTemplates = Array.from(map.values());
+        templatesRef.current = mergedTemplates;
+        setTemplates(mergedTemplates);
+        for (const t of toSave) {
+          await saveTemplate(t).catch(() => {});
+        }
       }
     } catch (err) {
       console.warn('Background sync error:', err);
+    } finally {
+      isSyncingRef.current = false;
     }
   };
 
@@ -146,12 +182,16 @@ export function AppContent() {
         const storedTemplates = await getAllTemplates();
         const latestSession = await getLatestSession();
 
+        contactsRef.current = storedContacts;
+        templatesRef.current = storedTemplates;
         setContacts(storedContacts);
         setTemplates(storedTemplates);
 
         if (latestSession) {
+          sessionRef.current = latestSession;
           setSession(latestSession);
           const queueItems = await getQueueItems(latestSession.id);
+          queueRef.current = queueItems;
           setQueue(queueItems);
         }
 
@@ -192,20 +232,37 @@ export function AppContent() {
 
   // Contact Handlers
   const handleImportComplete = async (newContacts: Contact[]) => {
-    const isFirstBatch = contacts.length === 0;
-    const updated = [...contacts, ...newContacts];
+    const currentContacts = contactsRef.current;
+    const isFirstBatch = currentContacts.length === 0;
+    const existingPhones = new Set(
+      currentContacts.map((c) => c.normalizedPhone).filter(Boolean)
+    );
+    const uniqueNewContacts: Contact[] = [];
+    for (const contact of newContacts) {
+      if (contact.normalizedPhone) {
+        if (existingPhones.has(contact.normalizedPhone)) {
+          continue;
+        }
+        existingPhones.add(contact.normalizedPhone);
+      }
+      uniqueNewContacts.push(contact);
+    }
+    if (uniqueNewContacts.length === 0) return;
+
+    const updated = [...currentContacts, ...uniqueNewContacts];
+    contactsRef.current = updated;
     setContacts(updated);
-    await saveContacts(newContacts);
+    await saveContacts(uniqueNewContacts);
 
     // Auto-backup to Google Sheets in background
     const settings = getSettings();
     if (settings.googleAppsScriptUrl) {
       if (isFirstBatch) {
-        replaceAllGoogleSheetsContacts(settings.googleAppsScriptUrl, newContacts).catch((err) =>
+        replaceAllGoogleSheetsContacts(settings.googleAppsScriptUrl, uniqueNewContacts).catch((err) =>
           console.warn('Background auto-backup replace failed:', err)
         );
       } else {
-        syncToGoogleSheets(settings.googleAppsScriptUrl, newContacts).catch((err) =>
+        syncToGoogleSheets(settings.googleAppsScriptUrl, uniqueNewContacts).catch((err) =>
           console.warn('Background auto-backup to Google Sheets failed:', err)
         );
       }
@@ -219,18 +276,21 @@ export function AppContent() {
     }
     const remoteContacts = await fetchContactsFromGoogleSheets(settings.googleAppsScriptUrl);
     if (!remoteContacts || remoteContacts.length === 0) {
+      contactsRef.current = [];
       setContacts([]);
       await clearAllContacts();
       return;
     }
+    contactsRef.current = remoteContacts;
     setContacts(remoteContacts);
     await clearAllContacts();
     await saveContacts(remoteContacts);
   };
 
   const handleDeleteContact = async (id: string) => {
-    const target = contacts.find((c) => c.id === id);
-    const updated = contacts.filter((c) => c.id !== id);
+    const target = contactsRef.current.find((c) => c.id === id);
+    const updated = contactsRef.current.filter((c) => c.id !== id);
+    contactsRef.current = updated;
     setContacts(updated);
     await deleteContact(id);
 
@@ -247,6 +307,7 @@ export function AppContent() {
   };
 
   const handleClearAllContacts = async () => {
+    contactsRef.current = [];
     setContacts([]);
     await clearAllContacts();
 
@@ -259,16 +320,26 @@ export function AppContent() {
   };
 
   const handleToggleExcludeContact = async (id: string) => {
-    const updated = contacts.map((c) =>
+    const updated = contactsRef.current.map((c) =>
       c.id === id ? { ...c, excludedFromSession: !c.excludedFromSession } : c
     );
+    contactsRef.current = updated;
     setContacts(updated);
     const target = updated.find((c) => c.id === id);
-    if (target) await saveContacts([target]);
+    if (target) {
+      await saveContacts([target]);
+      const settings = getSettings();
+      if (settings.googleAppsScriptUrl) {
+        syncToGoogleSheets(settings.googleAppsScriptUrl, [target]).catch(() => {});
+      }
+    }
   };
 
   const handleUpdateContactCategory = async (id: string, newCategory: string) => {
-    const updated = contacts.map((c) => (c.id === id ? { ...c, category: newCategory } : c));
+    const updated = contactsRef.current.map((c) =>
+      c.id === id ? { ...c, category: newCategory } : c
+    );
+    contactsRef.current = updated;
     setContacts(updated);
     const target = updated.find((c) => c.id === id);
     if (target) {
@@ -283,17 +354,21 @@ export function AppContent() {
   const handleAddCategory = (cat: string) => {
     if (!cat || !cat.trim()) return;
     const trimmed = cat.trim();
-    if (!categories.includes(trimmed)) {
-      setCategories((prev) => [...prev, trimmed]);
+    if (!categoriesRef.current.includes(trimmed)) {
+      const next = [...categoriesRef.current, trimmed];
+      categoriesRef.current = next;
+      setCategories(next);
+      saveCategories(next);
     }
   };
 
   // Template Handlers
   const handleSaveTemplate = async (template: MessageTemplate) => {
-    const exists = templates.find((t) => t.id === template.id);
+    const exists = templatesRef.current.find((t) => t.id === template.id);
     const updated = exists
-      ? templates.map((t) => (t.id === template.id ? template : t))
-      : [template, ...templates];
+      ? templatesRef.current.map((t) => (t.id === template.id ? template : t))
+      : [template, ...templatesRef.current];
+    templatesRef.current = updated;
     setTemplates(updated);
     await saveTemplate(template);
 
@@ -307,7 +382,8 @@ export function AppContent() {
   };
 
   const handleDeleteTemplate = async (id: string) => {
-    const updated = templates.filter((t) => t.id !== id);
+    const updated = templatesRef.current.filter((t) => t.id !== id);
+    templatesRef.current = updated;
     setTemplates(updated);
     await deleteTemplate(id);
 
@@ -357,6 +433,8 @@ export function AppContent() {
       };
     });
 
+    sessionRef.current = newSession;
+    queueRef.current = newQueue;
     setSession(newSession);
     setQueue(newQueue);
     await saveSession(newSession);
@@ -373,22 +451,36 @@ export function AppContent() {
   };
 
   const handleUpdateQueueItem = async (item: QueueItem) => {
-    const updatedQueue = queue.map((q) => (q.id === item.id ? item : q));
+    const updatedQueue = queueRef.current.map((q) => (q.id === item.id ? item : q));
+    queueRef.current = updatedQueue;
     setQueue(updatedQueue);
     await updateQueueItem(item);
 
+    // Bump session.updatedAt on queue item updates
+    let latestSession = sessionRef.current;
+    if (latestSession) {
+      latestSession = {
+        ...latestSession,
+        updatedAt: Date.now(),
+      };
+      sessionRef.current = latestSession;
+      setSession(latestSession);
+      await saveSession(latestSession);
+    }
+
     // Synchronize contact's messagingStatus
     if (item.status === 'confirmed_sent' || item.status === 'skipped') {
-      const targetContact = contacts.find((c) => c.id === item.contactId);
+      const targetContact = contactsRef.current.find((c) => c.id === item.contactId);
       if (targetContact) {
         const updatedContact: Contact = {
           ...targetContact,
           messagingStatus: item.status === 'confirmed_sent' ? 'sent' : 'skipped',
           sentAt: item.status === 'confirmed_sent' ? Date.now() : targetContact.sentAt,
         };
-        const newContactsList = contacts.map((c) =>
+        const newContactsList = contactsRef.current.map((c) =>
           c.id === item.contactId ? updatedContact : c
         );
+        contactsRef.current = newContactsList;
         setContacts(newContactsList);
         await saveContacts([updatedContact]);
 
@@ -402,18 +494,23 @@ export function AppContent() {
 
     // Auto-sync active queue progress to Google Sheets
     const settings = getSettings();
-    if (settings.googleAppsScriptUrl && session) {
-      syncSessionToGoogleSheets(settings.googleAppsScriptUrl, session, updatedQueue).catch(() => {});
+    if (settings.googleAppsScriptUrl && latestSession) {
+      syncSessionToGoogleSheets(settings.googleAppsScriptUrl, latestSession, updatedQueue).catch(() => {});
     }
   };
 
   const handleUpdateSession = async (updatedSession: CampaignSession) => {
-    setSession(updatedSession);
-    await saveSession(updatedSession);
+    const bumpedSession: CampaignSession = {
+      ...updatedSession,
+      updatedAt: Date.now(),
+    };
+    sessionRef.current = bumpedSession;
+    setSession(bumpedSession);
+    await saveSession(bumpedSession);
 
     const settings = getSettings();
     if (settings.googleAppsScriptUrl) {
-      syncSessionToGoogleSheets(settings.googleAppsScriptUrl, updatedSession, queue).catch(() => {});
+      syncSessionToGoogleSheets(settings.googleAppsScriptUrl, bumpedSession, queueRef.current).catch(() => {});
     }
   };
 
@@ -423,8 +520,8 @@ export function AppContent() {
     }
 
     try {
-      if (session) {
-        await deleteSession(session.id);
+      if (sessionRef.current) {
+        await deleteSession(sessionRef.current.id);
       } else {
         await clearAllSessions();
       }
@@ -432,6 +529,8 @@ export function AppContent() {
       console.error('Failed to delete session from IndexedDB:', e);
     }
 
+    sessionRef.current = null;
+    queueRef.current = [];
     setSession(null);
     setQueue([]);
     setCurrentTab('composer');
@@ -446,24 +545,26 @@ export function AppContent() {
   };
 
   const handleRestartSession = async () => {
-    if (!session || queue.length === 0) return;
+    if (!sessionRef.current || queueRef.current.length === 0) return;
     if (!window.confirm('هل تريد إعادة بدء الجلسة الحالية من أول رقم؟')) {
       return;
     }
 
-    const resetQueue: QueueItem[] = queue.map((q) => ({
+    const resetQueue: QueueItem[] = queueRef.current.map((q) => ({
       ...q,
       status: 'pending',
       attemptCount: 0,
       skipReason: undefined,
     }));
     const resetSession: CampaignSession = {
-      ...session,
+      ...sessionRef.current,
       currentIndex: 0,
       status: 'running',
       updatedAt: Date.now(),
     };
 
+    sessionRef.current = resetSession;
+    queueRef.current = resetQueue;
     setSession(resetSession);
     setQueue(resetQueue);
     await saveSession(resetSession);
@@ -477,6 +578,10 @@ export function AppContent() {
 
   const handleClearAllLocalData = async () => {
     await clearAllData();
+    contactsRef.current = [];
+    templatesRef.current = [];
+    sessionRef.current = null;
+    queueRef.current = [];
     setContacts([]);
     setTemplates([]);
     setSession(null);
@@ -506,7 +611,11 @@ export function AppContent() {
       <Navbar
         currentTab={currentTab}
         onSelectTab={setCurrentTab}
-        sessionCount={queue.filter((q) => q.status === 'pending').length}
+        sessionCount={
+          queue.filter(
+            (q) => q.status === 'pending' || q.status === 'opened' || q.status === 'ready'
+          ).length
+        }
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 pb-24 md:pb-8">
@@ -563,13 +672,15 @@ export function AppContent() {
         )}
       </main>
 
-      <ImportModal
-        isOpen={isImportOpen}
-        onClose={() => setIsImportOpen(false)}
-        onImportComplete={handleImportComplete}
-        existingCategories={categories}
-        onAddCategory={handleAddCategory}
-      />
+      {isImportOpen && (
+        <ImportModal
+          isOpen={isImportOpen}
+          onClose={() => setIsImportOpen(false)}
+          onImportComplete={handleImportComplete}
+          existingCategories={categories}
+          onAddCategory={handleAddCategory}
+        />
+      )}
     </div>
   );
 }

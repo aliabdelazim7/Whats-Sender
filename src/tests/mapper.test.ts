@@ -37,4 +37,26 @@ describe('Contact Mapping & Duplicate Detection', () => {
     // Fourth contact has invalid phone
     expect(contacts[3].isValidPhone).toBe(false);
   });
+
+  it('marks contacts as duplicate when their normalized phone is in existingNormalizedPhones', () => {
+    const rows: RawRowData[] = [
+      { 'Client Name': 'Existing', 'Mobile': '01012345678' },
+      { 'Client Name': 'Brand New', 'Mobile': '01123456789' },
+    ];
+
+    const mapping: ColumnMapping = {
+      phoneColumn: 'Mobile',
+      nameColumn: 'Client Name',
+      customColumns: {},
+    };
+
+    const existing = new Set(['201012345678']);
+    const contacts = buildContactsFromRows(rows, mapping, 'EG', 'عام', existing);
+
+    expect(contacts.length).toBe(2);
+    expect(contacts[0].isValidPhone).toBe(true);
+    expect(contacts[0].isDuplicate).toBe(true);
+    expect(contacts[1].isValidPhone).toBe(true);
+    expect(contacts[1].isDuplicate).toBe(false);
+  });
 });

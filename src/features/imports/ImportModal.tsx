@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useCallback } from 'react';
 import { Upload, FileType, CheckCircle2, AlertTriangle, Table, Globe, Tag, Plus } from 'lucide-react';
 import { useSettings } from '../../context/SettingsContext';
 import { parseSpreadsheetFile, ParsedSpreadsheet } from '../../lib/spreadsheet';
@@ -47,7 +47,84 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [importValidOnly, setImportValidOnly] = useState<boolean>(true);
   const [excludeDuplicates, setExcludeDuplicates] = useState<boolean>(true);
 
+  const resetModalState = useCallback(() => {
+    setFile(null);
+    setParsedData(null);
+    setSelectedSheet('');
+    setIsParsing(false);
+    setParseError(null);
+    setPhoneColumn('');
+    setNameColumn('');
+    setCompanyColumn('');
+    setEmailColumn('');
+    setCategoryColumn('');
+    setCustomFields([]);
+    setDefaultCountry(settings.defaultCountry || 'EG');
+    setSelectedCategory('عام');
+    setIsNewCategoryMode(false);
+    setNewCategoryInput('');
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  }, [settings.defaultCountry]);
+
+  const handleClose = () => {
+    resetModalState();
+    onClose();
+  };
+
   if (!isOpen) return null;
+
+  const autoDetectColumns = (headers: string[]) => {
+    const headersLower = headers.map((h) => ({ original: h, lower: h.toLowerCase() }));
+
+    const detectedPhone = headersLower.find(
+      (h) =>
+        h.lower.includes('phone') ||
+        h.lower.includes('mobile') ||
+        h.lower.includes('هاتف') ||
+        h.lower.includes('موبايل') ||
+        h.lower.includes('جوال') ||
+        h.lower.includes('tel')
+    );
+    setPhoneColumn(detectedPhone ? detectedPhone.original : '');
+
+    const detectedName = headersLower.find(
+      (h) =>
+        h.lower.includes('name') ||
+        h.lower.includes('اسم') ||
+        h.lower.includes('عميل') ||
+        h.lower.includes('contact')
+    );
+    setNameColumn(detectedName ? detectedName.original : '');
+
+    const detectedCompany = headersLower.find(
+      (h) =>
+        h.lower.includes('company') ||
+        h.lower.includes('شركة') ||
+        h.lower.includes('مؤسسة') ||
+        h.lower.includes('org')
+    );
+    setCompanyColumn(detectedCompany ? detectedCompany.original : '');
+
+    const detectedEmail = headersLower.find(
+      (h) =>
+        h.lower.includes('email') ||
+        h.lower.includes('mail') ||
+        h.lower.includes('بريد')
+    );
+    setEmailColumn(detectedEmail ? detectedEmail.original : '');
+
+    const detectedCategory = headersLower.find(
+      (h) =>
+        h.lower.includes('category') ||
+        h.lower.includes('تصنيف') ||
+        h.lower.includes('نشاط') ||
+        h.lower.includes('مجال') ||
+        h.lower.includes('نوع')
+    );
+    setCategoryColumn(detectedCategory ? detectedCategory.original : '');
+  };
 
   const handleFileChange = async (selectedFile: File) => {
     setFile(selectedFile);
@@ -58,56 +135,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       const parsed = await parseSpreadsheetFile(selectedFile);
       setParsedData(parsed);
       setSelectedSheet(parsed.selectedSheet);
-
-      // Auto-detect columns intelligently
-      const headersLower = parsed.headers.map((h) => ({ original: h, lower: h.toLowerCase() }));
-
-      const detectedPhone = headersLower.find(
-        (h) =>
-          h.lower.includes('phone') ||
-          h.lower.includes('mobile') ||
-          h.lower.includes('هاتف') ||
-          h.lower.includes('موبايل') ||
-          h.lower.includes('جوال') ||
-          h.lower.includes('tel')
-      );
-      if (detectedPhone) setPhoneColumn(detectedPhone.original);
-
-      const detectedName = headersLower.find(
-        (h) =>
-          h.lower.includes('name') ||
-          h.lower.includes('اسم') ||
-          h.lower.includes('عميل') ||
-          h.lower.includes('contact')
-      );
-      if (detectedName) setNameColumn(detectedName.original);
-
-      const detectedCompany = headersLower.find(
-        (h) =>
-          h.lower.includes('company') ||
-          h.lower.includes('شركة') ||
-          h.lower.includes('مؤسسة') ||
-          h.lower.includes('org')
-      );
-      if (detectedCompany) setCompanyColumn(detectedCompany.original);
-
-      const detectedEmail = headersLower.find(
-        (h) =>
-          h.lower.includes('email') ||
-          h.lower.includes('mail') ||
-          h.lower.includes('بريد')
-      );
-      if (detectedEmail) setEmailColumn(detectedEmail.original);
-
-      const detectedCategory = headersLower.find(
-        (h) =>
-          h.lower.includes('category') ||
-          h.lower.includes('تصنيف') ||
-          h.lower.includes('نشاط') ||
-          h.lower.includes('مجال') ||
-          h.lower.includes('نوع')
-      );
-      if (detectedCategory) setCategoryColumn(detectedCategory.original);
+      autoDetectColumns(parsed.headers);
     } catch (err: any) {
       setParseError(err?.message || t.import.parseError);
     } finally {
@@ -174,7 +202,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     }
 
     onImportComplete(contacts);
-    onClose();
+    handleClose();
   };
 
   return (
@@ -189,7 +217,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             <p className="text-xs text-slate-500 mt-1">{t.import.maxSizeNotice}</p>
           </div>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-lg cursor-pointer min-h-[36px] min-w-[36px] flex items-center justify-center"
           >
             ✕
@@ -251,18 +279,34 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                     const sheet = e.target.value;
                     setSelectedSheet(sheet);
                     if (file) {
-                      const rep = await parseSpreadsheetFile(file, sheet);
-                      setParsedData(rep);
+                      setIsParsing(true);
+                      setParseError(null);
+                      try {
+                        const rep = await parseSpreadsheetFile(file, sheet);
+                        setParsedData(rep);
+                        autoDetectColumns(rep.headers);
+                      } catch (err: any) {
+                        setParseError(err?.message || t.import.parseError);
+                      } finally {
+                        setIsParsing(false);
+                      }
                     }
                   }}
-                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-2.5 text-sm"
+                  className="w-full bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg p-2.5 text-sm"
                 >
                   {parsedData.sheets.map((s) => (
-                    <option key={s} value={s}>
+                    <option key={s} value={s} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
                       {s}
                     </option>
                   ))}
                 </select>
+              </div>
+            )}
+
+            {parseError && (
+              <div className="p-3 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 rounded-lg text-sm flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{parseError}</span>
               </div>
             )}
 
@@ -282,11 +326,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   <select
                     value={phoneColumn}
                     onChange={(e) => setPhoneColumn(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-sm"
+                    className="w-full bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-sm"
                   >
-                    <option value="">{t.import.selectColumn}</option>
+                    <option value="" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">{t.import.selectColumn}</option>
                     {parsedData.headers.map((h) => (
-                      <option key={h} value={h}>
+                      <option key={h} value={h} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
                         {h}
                       </option>
                     ))}
@@ -301,11 +345,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   <select
                     value={nameColumn}
                     onChange={(e) => setNameColumn(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-sm"
+                    className="w-full bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-sm"
                   >
-                    <option value="">{t.import.selectColumn}</option>
+                    <option value="" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">{t.import.selectColumn}</option>
                     {parsedData.headers.map((h) => (
-                      <option key={h} value={h}>
+                      <option key={h} value={h} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
                         {h}
                       </option>
                     ))}
@@ -320,11 +364,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   <select
                     value={companyColumn}
                     onChange={(e) => setCompanyColumn(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-sm"
+                    className="w-full bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-sm"
                   >
-                    <option value="">{t.import.selectColumn}</option>
+                    <option value="" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">{t.import.selectColumn}</option>
                     {parsedData.headers.map((h) => (
-                      <option key={h} value={h}>
+                      <option key={h} value={h} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
                         {h}
                       </option>
                     ))}
@@ -339,11 +383,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   <select
                     value={emailColumn}
                     onChange={(e) => setEmailColumn(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-sm"
+                    className="w-full bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-sm"
                   >
-                    <option value="">{t.import.selectColumn}</option>
+                    <option value="" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">{t.import.selectColumn}</option>
                     {parsedData.headers.map((h) => (
-                      <option key={h} value={h}>
+                      <option key={h} value={h} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
                         {h}
                       </option>
                     ))}
@@ -360,15 +404,15 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 <select
                   value={defaultCountry}
                   onChange={(e) => setDefaultCountry(e.target.value)}
-                  className="w-full sm:w-1/2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-sm"
+                  className="w-full sm:w-1/2 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-sm"
                 >
-                  <option value="EG">Egypt / مصر (+20)</option>
-                  <option value="SA">Saudi Arabia / السعودية (+966)</option>
-                  <option value="AE">UAE / الإمارات (+971)</option>
-                  <option value="KW">Kuwait / الكويت (+965)</option>
-                  <option value="US">USA / Canada (+1)</option>
-                  <option value="GB">United Kingdom (+44)</option>
-                  <option value="DE">Germany (+49)</option>
+                  <option value="EG" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">Egypt / مصر (+20)</option>
+                  <option value="SA" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">Saudi Arabia / السعودية (+966)</option>
+                  <option value="AE" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">UAE / الإمارات (+971)</option>
+                  <option value="KW" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">Kuwait / الكويت (+965)</option>
+                  <option value="US" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">USA / Canada (+1)</option>
+                  <option value="GB" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">United Kingdom (+44)</option>
+                  <option value="DE" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">Germany (+49)</option>
                 </select>
               </div>
 
@@ -393,16 +437,16 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                       placeholder={t.import.varName}
                       value={field.varName}
                       onChange={(e) => handleCustomFieldChange(idx, 'varName', e.target.value)}
-                      className="w-1/2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5 text-xs"
+                      className="w-1/2 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5 text-xs"
                     />
                     <select
                       value={field.colName}
                       onChange={(e) => handleCustomFieldChange(idx, 'colName', e.target.value)}
-                      className="w-1/2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5 text-xs"
+                      className="w-1/2 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5 text-xs"
                     >
-                      <option value="">{t.import.selectColumn}</option>
+                      <option value="" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">{t.import.selectColumn}</option>
                       {parsedData.headers.map((h) => (
-                        <option key={h} value={h}>
+                        <option key={h} value={h} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
                           {h}
                         </option>
                       ))}
@@ -475,23 +519,23 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                     value={newCategoryInput}
                     onChange={(e) => setNewCategoryInput(e.target.value)}
                     placeholder="اكتب اسم التصنيف الجديد هنا (مثلاً: عيادات تجميل الرياض)..."
-                    className="flex-1 bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-600 rounded-lg p-2.5 text-xs outline-hidden focus:ring-2 focus:ring-emerald-500"
+                    className="flex-1 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-emerald-400 dark:border-emerald-600 rounded-lg p-2.5 text-xs outline-hidden focus:ring-2 focus:ring-emerald-500"
                     autoFocus
                   />
                 </div>
               )}
 
               {/* Optional Category Column Mapping */}
-              <div className="pt-2 border-t border-emerald-100 dark:border-emerald-900/40 flex items-center justify-between text-xs">
+              <div className="pt-2 border-t border-emerald-100 dark:border-emerald-900/40 flex flex-col sm:flex-row flex-wrap sm:items-center justify-between gap-2 text-xs">
                 <span className="text-slate-500">أو اقرأ التصنيف من عمود في الملف مباشرة (اختياري):</span>
                 <select
                   value={categoryColumn}
                   onChange={(e) => setCategoryColumn(e.target.value)}
-                  className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5 text-xs"
+                  className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5 text-xs"
                 >
-                  <option value="">بدون (استخدم التصنيف المحدد أعلاه)</option>
+                  <option value="" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">بدون (استخدم التصنيف المحدد أعلاه)</option>
                   {parsedData.headers.map((h) => (
-                    <option key={h} value={h}>
+                    <option key={h} value={h} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
                       عمود: {h}
                     </option>
                   ))}
@@ -500,23 +544,23 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             </div>
 
             {/* Import Filters Checkboxes */}
-            <div className="space-y-2">
-              <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
+            <div className="space-y-2.5">
+              <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-300 cursor-pointer w-fit">
                 <input
                   type="checkbox"
                   checked={importValidOnly}
                   onChange={(e) => setImportValidOnly(e.target.checked)}
-                  className="rounded text-emerald-600 focus:ring-emerald-500"
+                  className="w-4 h-4 shrink-0 rounded text-emerald-600 focus:ring-emerald-500"
                 />
                 <span>{t.import.importValidOnly}</span>
               </label>
 
-              <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
+              <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-300 cursor-pointer w-fit">
                 <input
                   type="checkbox"
                   checked={excludeDuplicates}
                   onChange={(e) => setExcludeDuplicates(e.target.checked)}
-                  className="rounded text-emerald-600 focus:ring-emerald-500"
+                  className="w-4 h-4 shrink-0 rounded text-emerald-600 focus:ring-emerald-500"
                 />
                 <span>{t.import.excludeDuplicates}</span>
               </label>
@@ -542,7 +586,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                       {parsedData.rows.slice(0, 5).map((r, i) => (
                         <tr key={i} className="border-t border-slate-100 dark:border-slate-800">
                           <td className="p-2">{i + 1}</td>
-                          <td className="p-2 font-mono font-medium">{String(r[phoneColumn] ?? '')}</td>
+                          <td dir="ltr" className="p-2 font-mono font-medium text-left rtl:text-right">{String(r[phoneColumn] ?? '')}</td>
                           {nameColumn && <td className="p-2">{String(r[nameColumn] ?? '')}</td>}
                           {companyColumn && <td className="p-2">{String(r[companyColumn] ?? '')}</td>}
                         </tr>
@@ -556,12 +600,14 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             {/* Actions */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5 sm:gap-3 pt-4 border-t border-slate-100 dark:border-slate-800">
               <button
-                onClick={onClose}
-                className="inline-flex items-center justify-center px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer min-h-[44px]"
+                type="button"
+                onClick={handleClose}
+                className="inline-flex items-center justify-center px-4 py-2.5 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition cursor-pointer min-h-[44px]"
               >
                 {t.import.cancel}
               </button>
               <button
+                type="button"
                 disabled={!phoneColumn}
                 onClick={handleFinalImport}
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl shadow-xs transition cursor-pointer min-h-[44px]"

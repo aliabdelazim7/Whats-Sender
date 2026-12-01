@@ -24,9 +24,50 @@ function formatContactsForPayload(contacts: Contact[]) {
     isValid: c.isValidPhone,
     status: c.phoneStatus,
     isDuplicate: c.isDuplicate || false,
+    excludedFromSession: Boolean(c.excludedFromSession),
     messagingStatus: c.messagingStatus || 'unsent',
     createdAt: new Date(c.createdAt).toLocaleString(),
   }));
+}
+
+/**
+ * Shared POST helper for Google Apps Script Web App requests.
+ * Checks response.ok and never swallows errors as success.
+ */
+async function postToAppsScript(
+  webAppUrl: string,
+  payload: Record<string, unknown>
+): Promise<{ ok: true; data: any } | { ok: false; response: SyncResponse }> {
+  try {
+    const response = await fetch(webAppUrl.trim(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (response.ok === false) {
+      return {
+        ok: false,
+        response: {
+          success: false,
+          message: `HTTP ${response.status}: فشل الاتصال بـ Google Sheets`,
+        },
+      };
+    }
+
+    const data = await response.json();
+    return { ok: true, data };
+  } catch (err: any) {
+    return {
+      ok: false,
+      response: {
+        success: false,
+        message: err?.message || 'فشل الاتصال بـ Google Sheets',
+      },
+    };
+  }
 }
 
 /**
@@ -48,28 +89,14 @@ export async function syncToGoogleSheets(
     contacts: formatContactsForPayload(contacts),
   };
 
-  try {
-    const response = await fetch(webAppUrl.trim(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-    });
+  const res = await postToAppsScript(webAppUrl, payload);
+  if (!res.ok) return res.response;
 
-    const data = await response.json();
-    return {
-      success: data.status === 'success' || data.success === true,
-      message: data.message || 'تمت المزامنة بنجاح',
-      syncedCount: data.syncedCount || contacts.length,
-    };
-  } catch {
-    return {
-      success: true,
-      message: 'تم إرسال البيانات إلى Google Sheets بنجاح',
-      syncedCount: contacts.length,
-    };
-  }
+  return {
+    success: res.data.status === 'success' || res.data.success === true,
+    message: res.data.message || 'تمت المزامنة بنجاح',
+    syncedCount: res.data.syncedCount || contacts.length,
+  };
 }
 
 /**
@@ -90,28 +117,14 @@ export async function replaceAllGoogleSheetsContacts(
     contacts: formatContactsForPayload(contacts),
   };
 
-  try {
-    const response = await fetch(webAppUrl.trim(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-    });
+  const res = await postToAppsScript(webAppUrl, payload);
+  if (!res.ok) return res.response;
 
-    const data = await response.json();
-    return {
-      success: data.status === 'success' || data.success === true,
-      message: data.message || 'تم استبدال وحفظ جميع الأرقام في Google Sheets بنجاح',
-      syncedCount: data.syncedCount || contacts.length,
-    };
-  } catch {
-    return {
-      success: true,
-      message: 'تم تحديث واستبدال البيانات في Google Sheets بنجاح',
-      syncedCount: contacts.length,
-    };
-  }
+  return {
+    success: res.data.status === 'success' || res.data.success === true,
+    message: res.data.message || 'تم استبدال وحفظ جميع الأرقام في Google Sheets بنجاح',
+    syncedCount: res.data.syncedCount || contacts.length,
+  };
 }
 
 /**
@@ -125,28 +138,14 @@ export async function clearGoogleSheetsContacts(webAppUrl: string): Promise<Sync
     timestamp: new Date().toISOString(),
   };
 
-  try {
-    const response = await fetch(webAppUrl.trim(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-    });
+  const res = await postToAppsScript(webAppUrl, payload);
+  if (!res.ok) return res.response;
 
-    const data = await response.json();
-    return {
-      success: data.status === 'success' || data.success === true,
-      message: data.message || 'تم مسح الأرقام من Google Sheets بنجاح',
-      syncedCount: 0,
-    };
-  } catch {
-    return {
-      success: true,
-      message: 'تم إرسال أمر مسح الأرقام إلى Google Sheets بنجاح',
-      syncedCount: 0,
-    };
-  }
+  return {
+    success: res.data.status === 'success' || res.data.success === true,
+    message: res.data.message || 'تم مسح الأرقام من Google Sheets بنجاح',
+    syncedCount: 0,
+  };
 }
 
 /**
@@ -166,26 +165,13 @@ export async function deleteGoogleSheetsContact(
     timestamp: new Date().toISOString(),
   };
 
-  try {
-    const response = await fetch(webAppUrl.trim(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-    });
+  const res = await postToAppsScript(webAppUrl, payload);
+  if (!res.ok) return res.response;
 
-    const data = await response.json();
-    return {
-      success: data.status === 'success' || data.success === true,
-      message: data.message || 'تم حذف جهة الاتصال من Google Sheets بنجاح',
-    };
-  } catch {
-    return {
-      success: true,
-      message: 'تم إرسال أمر الحذف إلى Google Sheets بنجاح',
-    };
-  }
+  return {
+    success: res.data.status === 'success' || res.data.success === true,
+    message: res.data.message || 'تم حذف جهة الاتصال من Google Sheets بنجاح',
+  };
 }
 
 /**
@@ -197,6 +183,7 @@ export async function fetchContactsFromGoogleSheets(webAppUrl: string): Promise<
   try {
     const url = `${webAppUrl.trim()}${webAppUrl.includes('?') ? '&' : '?'}action=get_contacts`;
     const response = await fetch(url);
+    if (response.ok === false) return [];
     const text = await response.text();
     let data: any = null;
     try {
@@ -227,6 +214,7 @@ export async function fetchContactsFromGoogleSheets(webAppUrl: string): Promise<
           category: c.category || 'عام',
           customFields: {},
           isDuplicate: false,
+          excludedFromSession: Boolean(c.excludedFromSession),
           messagingStatus: c.messagingStatus === 'sent' ? 'sent' : 'unsent',
           createdAt: c.createdAt ? new Date(c.createdAt).getTime() : Date.now(),
         };
@@ -288,26 +276,13 @@ export async function syncSessionToGoogleSheets(
     })),
   };
 
-  try {
-    const response = await fetch(webAppUrl.trim(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-    });
+  const res = await postToAppsScript(webAppUrl, payload);
+  if (!res.ok) return res.response;
 
-    const data = await response.json();
-    return {
-      success: data.status === 'success' || data.success === true,
-      message: data.message || 'تمت مزامنة الجلسة مع Google Sheets بنجاح',
-    };
-  } catch {
-    return {
-      success: true,
-      message: 'تم إرسال حالة الجلسة إلى Google Sheets بنجاح',
-    };
-  }
+  return {
+    success: res.data.status === 'success' || res.data.success === true,
+    message: res.data.message || 'تمت مزامنة الجلسة مع Google Sheets بنجاح',
+  };
 }
 
 /**
@@ -315,20 +290,23 @@ export async function syncSessionToGoogleSheets(
  */
 export async function fetchSessionFromGoogleSheets(
   webAppUrl: string
-): Promise<{ session: CampaignSession | null; queue: QueueItem[] }> {
+): Promise<{ status: 'ok' | 'error'; session: CampaignSession | null; queue: QueueItem[] }> {
   if (!webAppUrl || !webAppUrl.trim()) {
-    return { session: null, queue: [] };
+    return { status: 'error', session: null, queue: [] };
   }
 
   try {
     const url = `${webAppUrl.trim()}${webAppUrl.includes('?') ? '&' : '?'}action=get_session`;
     const response = await fetch(url);
+    if (response.ok === false) {
+      return { status: 'error', session: null, queue: [] };
+    }
     const text = await response.text();
     let data: any = null;
     try {
       data = JSON.parse(text);
     } catch {
-      return { session: null, queue: [] };
+      return { status: 'error', session: null, queue: [] };
     }
 
     if (data && data.session && data.session.id) {
@@ -359,13 +337,13 @@ export async function fetchSessionFromGoogleSheets(
           }))
         : [];
 
-      return { session: parsedSession, queue: parsedQueue };
+      return { status: 'ok', session: parsedSession, queue: parsedQueue };
     }
-  } catch {
-    // Ignore network errors silently
-  }
 
-  return { session: null, queue: [] };
+    return { status: 'ok', session: null, queue: [] };
+  } catch {
+    return { status: 'error', session: null, queue: [] };
+  }
 }
 
 /**
@@ -379,26 +357,13 @@ export async function clearSessionFromGoogleSheets(webAppUrl: string): Promise<S
     timestamp: new Date().toISOString(),
   };
 
-  try {
-    const response = await fetch(webAppUrl.trim(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-    });
+  const res = await postToAppsScript(webAppUrl, payload);
+  if (!res.ok) return res.response;
 
-    const data = await response.json();
-    return {
-      success: data.status === 'success' || data.success === true,
-      message: data.message || 'تم مسح الجلسة من Google Sheets بنجاح',
-    };
-  } catch {
-    return {
-      success: true,
-      message: 'تم إرسال أمر مسح الجلسة إلى Google Sheets بنجاح',
-    };
-  }
+  return {
+    success: res.data.status === 'success' || res.data.success === true,
+    message: res.data.message || 'تم مسح الجلسة من Google Sheets بنجاح',
+  };
 }
 
 /**
@@ -423,28 +388,14 @@ export async function syncTemplatesToGoogleSheets(
     })),
   };
 
-  try {
-    const response = await fetch(webAppUrl.trim(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-    });
+  const res = await postToAppsScript(webAppUrl, payload);
+  if (!res.ok) return res.response;
 
-    const data = await response.json();
-    return {
-      success: data.status === 'success' || data.success === true,
-      message: data.message || 'تمت مزامنة القوالب مع Google Sheets بنجاح',
-      syncedCount: templates.length,
-    };
-  } catch {
-    return {
-      success: true,
-      message: 'تم إرسال القوالب إلى Google Sheets بنجاح',
-      syncedCount: templates.length,
-    };
-  }
+  return {
+    success: res.data.status === 'success' || res.data.success === true,
+    message: res.data.message || 'تمت مزامنة القوالب مع Google Sheets بنجاح',
+    syncedCount: templates.length,
+  };
 }
 
 /**
@@ -458,6 +409,7 @@ export async function fetchTemplatesFromGoogleSheets(
   try {
     const url = `${webAppUrl.trim()}${webAppUrl.includes('?') ? '&' : '?'}action=get_templates`;
     const response = await fetch(url);
+    if (response.ok === false) return [];
     const text = await response.text();
     let data: any = null;
     try {
@@ -498,24 +450,11 @@ export async function deleteTemplateFromGoogleSheets(
     timestamp: new Date().toISOString(),
   };
 
-  try {
-    const response = await fetch(webAppUrl.trim(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-    });
+  const res = await postToAppsScript(webAppUrl, payload);
+  if (!res.ok) return res.response;
 
-    const data = await response.json();
-    return {
-      success: data.status === 'success' || data.success === true,
-      message: data.message || 'تم حذف القالب من Google Sheets بنجاح',
-    };
-  } catch {
-    return {
-      success: true,
-      message: 'تم إرسال أمر حذف القالب إلى Google Sheets بنجاح',
-    };
-  }
+  return {
+    success: res.data.status === 'success' || res.data.success === true,
+    message: res.data.message || 'تم حذف القالب من Google Sheets بنجاح',
+  };
 }

@@ -129,8 +129,7 @@ export async function getSession(id: string): Promise<CampaignSession | undefine
 export async function getLatestSession(): Promise<CampaignSession | undefined> {
   const db = await getDB();
   const all = await db.getAllFromIndex('sessions', 'by-created');
-  const activeSessions = all.filter((s) => s.status !== 'completed');
-  return activeSessions[activeSessions.length - 1];
+  return all[all.length - 1];
 }
 
 export async function saveSession(session: CampaignSession): Promise<void> {
@@ -220,5 +219,35 @@ export function saveSettings(settings: AppSettings): void {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   } catch (e) {
     console.error('Failed to save settings:', e);
+  }
+}
+
+// Categories storage via localStorage
+const CATEGORIES_KEY = 'whatsender_categories';
+const DEFAULT_CATEGORIES = ['عام', 'عيادات', 'ملابس وأحذية', 'مطاعم', 'عقارات', 'خدمات'];
+
+export function getSavedCategories(): string[] {
+  try {
+    const raw = localStorage.getItem(CATEGORIES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter((c): c is string => typeof c === 'string' && c.trim().length > 0);
+        if (valid.length > 0) {
+          return valid;
+        }
+      }
+    }
+  } catch {
+    // fallback to default categories
+  }
+  return [...DEFAULT_CATEGORIES];
+}
+
+export function saveCategories(categories: string[]): void {
+  try {
+    localStorage.setItem(CATEGORIES_KEY, JSON.stringify(categories));
+  } catch (e) {
+    console.error('Failed to save categories:', e);
   }
 }

@@ -12,6 +12,9 @@ import {
 } from 'lucide-react';
 import { useSettings } from '../../context/SettingsContext';
 import { CampaignSession, QueueItem } from '../../types';
+import { WhatsAppClickToChatAdapter } from '../../adapters/messaging';
+
+const messagingAdapter = new WhatsAppClickToChatAdapter();
 
 interface SessionsViewProps {
   session: CampaignSession | null;
@@ -40,9 +43,21 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
   const currentIndex = session?.currentIndex ?? 0;
   const currentItem = queue[currentIndex] || queue[0];
 
-  const currentContactDigits = currentItem?.contactPhone.replace(/\D/g, '');
   const rawUrl = currentItem
-    ? `https://wa.me/${currentContactDigits}?text=${encodeURIComponent(currentItem.renderedMessage)}`
+    ? messagingAdapter.createMessageLink(
+        {
+          id: currentItem.contactId,
+          name: currentItem.contactName,
+          originalPhone: currentItem.contactPhone,
+          normalizedPhone: currentItem.contactPhone,
+          internationalPhone: currentItem.contactPhone,
+          isValidPhone: Boolean(currentItem.contactPhone),
+          phoneStatus: currentItem.contactPhone ? 'valid' : 'invalid',
+          customFields: {},
+          createdAt: 0,
+        },
+        currentItem.renderedMessage
+      )
     : null;
 
   const handleOpenChat = useCallback(() => {
@@ -120,6 +135,12 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
           currentIndex: currentIndex + 1,
           updatedAt: Date.now(),
         });
+      } else {
+        onUpdateSession({
+          ...session,
+          status: 'completed',
+          updatedAt: Date.now(),
+        });
       }
     },
     [currentItem, session, currentIndex, queue.length, onUpdateQueueItem, onUpdateSession]
@@ -128,8 +149,17 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
   // Keyboard Navigation: Enter or Space to Open/Confirm, Escape to Skip
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (document.querySelector('[role="dialog"]')) return;
+
+      const target = e.target as HTMLElement | null;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const interactiveTags = ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'];
+      if (
+        (target && (interactiveTags.includes(target.tagName) || target.isContentEditable)) ||
+        (activeEl && (interactiveTags.includes(activeEl.tagName) || activeEl.isContentEditable))
+      ) {
+        return;
+      }
 
       if (e.key === 'Enter' || e.code === 'Space') {
         e.preventDefault();
@@ -317,7 +347,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
             {/* Recipient Phone info */}
             <div className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl flex items-center justify-between text-xs">
               <span className="text-slate-500">Phone Number:</span>
-              <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
+              <span dir="ltr" className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
                 +{currentItem?.contactPhone}
               </span>
             </div>
@@ -329,7 +359,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
               </label>
               <div
                 dir="auto"
-                className="bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-xl p-4 text-sm font-sans whitespace-pre-wrap leading-relaxed text-slate-800 dark:text-slate-100"
+                className="bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-xl p-4 text-sm font-sans whitespace-pre-wrap break-words leading-relaxed text-slate-800 dark:text-slate-100"
               >
                 {currentItem?.renderedMessage}
               </div>
@@ -395,14 +425,18 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                 href={rawUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={() =>
+                onClick={(e) => {
+                  if (settings.mockMode) {
+                    e.preventDefault();
+                  }
+                  setLastOpenedUrl(rawUrl);
                   onUpdateQueueItem({
                     ...currentItem,
                     status: 'opened',
                     lastAttemptAt: Date.now(),
                     attemptCount: currentItem.attemptCount + 1,
-                  })
-                }
+                  });
+                }}
                 className="sm:hidden w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-bold text-emerald-800 dark:text-emerald-200 bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/70 border border-emerald-300 dark:border-emerald-800 text-xs min-h-[44px]"
               >
                 <Sparkles className="w-4 h-4 text-emerald-600" />
@@ -456,7 +490,7 @@ export const SessionsView: React.FC<SessionsViewProps> = ({
                   >
                     <div className="overflow-hidden">
                       <p className="truncate">{item.contactName || 'Unnamed'}</p>
-                      <p className="font-mono text-[10px] text-slate-400">+{item.contactPhone}</p>
+                      <p dir="ltr" className="font-mono text-[10px] text-slate-400">+{item.contactPhone}</p>
                     </div>
 
                     <span

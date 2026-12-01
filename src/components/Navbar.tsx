@@ -73,13 +73,14 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onSelectTab, session
                 onClick={() =>
                   updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
                 }
-                title="Toggle Theme"
-                className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer min-h-[36px] min-w-[36px] flex items-center justify-center"
+                title={settings.language === 'ar' ? 'تبديل المظهر' : 'Toggle Theme'}
+                aria-label={settings.language === 'ar' ? 'تبديل المظهر' : 'Toggle Theme'}
+                className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 transition cursor-pointer min-h-[36px] min-w-[36px] flex items-center justify-center"
               >
                 {settings.theme === 'dark' ? (
                   <Sun className="w-4 h-4 text-amber-400" />
                 ) : (
-                  <Moon className="w-4 h-4 text-slate-600" />
+                  <Moon className="w-4 h-4 text-slate-800" />
                 )}
               </button>
             </div>
@@ -103,7 +104,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onSelectTab, session
                   <Icon className={`w-4 h-4 ${isActive ? 'text-emerald-600 dark:text-emerald-400' : ''}`} />
                   <span>{item.label}</span>
                   {item.badge !== undefined && (
-                    <span className="ml-1 rtl:mr-1 px-1.5 py-0.5 text-xs font-semibold rounded-full bg-emerald-600 text-white">
+                    <span className="ms-1 px-1.5 py-0.5 text-xs font-semibold rounded-full bg-emerald-600 text-white">
                       {item.badge}
                     </span>
                   )}
@@ -116,7 +117,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onSelectTab, session
 
       {/* Mobile Fixed Bottom Navigation Bar (Visible only on Mobile & Tablet < md) */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 safe-area-bottom shadow-lg">
-        <div className="grid grid-cols-6 h-14 items-center px-1">
+        <div className="grid grid-cols-6 h-14 items-center px-0.5">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentTab === item.id;
@@ -124,7 +125,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onSelectTab, session
               <button
                 key={item.id}
                 onClick={() => onSelectTab(item.id)}
-                className={`flex flex-col items-center justify-center h-full py-1 px-0.5 transition cursor-pointer relative min-h-[44px] ${
+                className={`flex flex-col items-center justify-center h-full py-1 px-0.5 transition cursor-pointer relative min-h-[44px] min-w-0 ${
                   isActive
                     ? 'text-emerald-600 dark:text-emerald-400 font-bold'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -138,11 +139,11 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onSelectTab, session
                     </span>
                   )}
                 </div>
-                <span className="text-[10px] leading-tight mt-0.5 truncate max-w-full">
+                <span className="text-[10px] leading-tight tracking-tight mt-0.5 truncate max-w-full px-0.5">
                   {item.label}
                 </span>
                 {isActive && (
-                  <span className="absolute top-0 inset-x-3 h-0.5 bg-emerald-500 rounded-full" />
+                  <span className="absolute top-0 inset-x-2.5 h-0.5 bg-emerald-500 rounded-full" />
                 )}
               </button>
             );
