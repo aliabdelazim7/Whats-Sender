@@ -1,21 +1,15 @@
 import React, { useState } from 'react';
-import { ShieldCheck, Trash2, Check, Globe, Sun, Cloud, RefreshCw, LogOut, LogIn } from 'lucide-react';
+import { ShieldCheck, Trash2, Check, Globe, Sun, Cloud, RefreshCw } from 'lucide-react';
 import { useSettings } from '../../context/SettingsContext';
 
 interface SettingsViewProps {
   onClearAllLocalData: () => Promise<void>;
-  userEmail?: string | null;
   onSyncNow?: () => Promise<void>;
-  onSignOut?: () => void;
-  onRequestSignIn?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   onClearAllLocalData,
-  userEmail,
   onSyncNow,
-  onSignOut,
-  onRequestSignIn,
 }) => {
   const { settings, updateSettings, t } = useSettings();
   const [clearedNotice, setClearedNotice] = useState(false);
@@ -64,7 +58,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xs space-y-6">
-        {/* Supabase Cloud Account & Realtime Sync */}
+        {/* Supabase Cloud Realtime Sync */}
         <div className="pb-6 border-b border-slate-100 dark:border-slate-800 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-1">
@@ -72,57 +66,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <Cloud className="w-4 h-4 text-emerald-600" />
                 <span>{isAr ? 'المزامنة السحابية الفورية (Supabase)' : 'Real-Time Cloud Sync (Supabase)'}</span>
               </h3>
-              {userEmail ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {isAr ? 'الحساب المتصل: ' : 'Connected account: '}
-                  <strong dir="ltr" className="text-emerald-600 dark:text-emerald-400 font-mono">
-                    {userEmail}
-                  </strong>
-                </p>
-              ) : (
-                <p className="text-xs text-amber-600 dark:text-amber-400">
-                  {isAr
-                    ? 'أنت تعمل حالياً بالوضع المحلي فقط. سجّل دخولك لمزامنة بياناتك عبر كل الأجهزة.'
-                    : 'You are currently in offline local mode. Sign in to sync across devices.'}
-                </p>
-              )}
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {isAr
+                  ? 'متصل ومفعّل تلقائياً — جميع جهات الاتصال والقوالب والجلسات تتزامن لحظياً بين أجهزتك ومتصفحاتك.'
+                  : 'Connected automatically — all contacts, templates, and sessions sync in real time across your devices.'}
+              </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {userEmail && onSyncNow && (
-                <button
-                  type="button"
-                  disabled={syncingNow}
-                  onClick={handleManualSync}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 cursor-pointer transition disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncingNow ? 'animate-spin' : ''}`} />
-                  <span>{isAr ? 'مزامنة فورية الآن' : 'Sync Now'}</span>
-                </button>
-              )}
-
-              {userEmail && onSignOut ? (
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer transition"
-                >
-                  <LogOut className="w-3.5 h-3.5 text-red-500" />
-                  <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
-                </button>
-              ) : (
-                onRequestSignIn && (
-                  <button
-                    type="button"
-                    onClick={onRequestSignIn}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer transition"
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                    <span>{isAr ? 'تسجيل الدخول للمزامنة' : 'Sign In to Sync'}</span>
-                  </button>
-                )
-              )}
-            </div>
+            {onSyncNow && (
+              <button
+                type="button"
+                disabled={syncingNow}
+                onClick={handleManualSync}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 cursor-pointer transition disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingNow ? 'animate-spin' : ''}`} />
+                <span>{isAr ? 'مزامنة فورية الآن' : 'Sync Now'}</span>
+              </button>
+            )}
           </div>
 
           {syncNotice && (

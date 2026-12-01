@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import App from '../App';
 
 vi.mock('../lib/supabase/client', () => ({
+  WORKSPACE_USER_ID: '0a005878-5665-4330-a878-f2279c43cfe4',
   supabase: {
     auth: {
       getSession: vi.fn().mockResolvedValue({

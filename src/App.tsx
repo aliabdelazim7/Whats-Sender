@@ -1,9 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import type { User } from '@supabase/supabase-js';
 import { SettingsProvider } from './context/SettingsContext';
 import { Navbar } from './components/Navbar';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthGate } from './components/AuthGate';
 import { DashboardView } from './features/dashboard/DashboardView';
 import { ContactsView } from './features/contacts/ContactsView';
 import { ImportModal } from './features/imports/ImportModal';
@@ -37,7 +35,7 @@ import {
   saveCategories,
 } from './lib/storage';
 import { renderTemplate } from './lib/template';
-import { supabase } from './lib/supabase/client';
+import { WORKSPACE_USER_ID } from './lib/supabase/client';
 import {
   fetchAllCloudData,
   upsertContactsToCloud,
@@ -54,10 +52,6 @@ import {
 } from './lib/supabase/sync';
 
 export function AppContent() {
-  const [user, setUser] = useState<User | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
-  const [offlineMode, setOfflineMode] = useState(false);
-
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
   const [isImportOpen, setIsImportOpen] = useState(false);
 
@@ -78,7 +72,6 @@ export function AppContent() {
   // Refs to prevent overlapping syncs and stale closures
   const isSyncingRef = useRef(false);
   const isClearingRef = useRef(false);
-  const userRef = useRef<User | null>(user);
   const contactsRef = useRef<Contact[]>(contacts);
   const templatesRef = useRef<MessageTemplate[]>(templates);
   const sessionRef = useRef<CampaignSession | null>(session);
@@ -86,19 +79,18 @@ export function AppContent() {
   const categoriesRef = useRef<string[]>(categories);
 
   useEffect(() => {
-    userRef.current = user;
     contactsRef.current = contacts;
     templatesRef.current = templates;
     sessionRef.current = session;
     queueRef.current = queue;
     categoriesRef.current = categories;
-  }, [user, contacts, templates, session, queue, categories]);
+  }, [contacts, templates, session, queue, categories]);
 
-  const refreshCloudData = useCallback(async (uid: string, allowInitialMigrate = false) => {
-    if (!uid || isSyncingRef.current || isClearingRef.current) return;
+  const refreshCloudData = useCallback(async (allowInitialMigrate = false) => {
+    if (isSyncingRef.current || isClearingRef.current) return;
     isSyncingRef.current = true;
     try {
-      const snapshot = await fetchAllCloudData(uid);
+      const snapshot = await fetchAllCloudData(WORKSPACE_USER_ID);
       if (isClearingRef.current) return;
 
       // First-time cloud migration: if cloud has 0 contacts & 0 templates, push existing local data up
@@ -109,13 +101,13 @@ export function AppContent() {
         (contactsRef.current.length > 0 || templatesRef.current.length > 0)
       ) {
         if (contactsRef.current.length > 0) {
-          await upsertContactsToCloud(uid, contactsRef.current);
+          await upsertContactsToCloud(WORKSPACE_USER_ID, contactsRef.current);
         }
         for (const tpl of templatesRef.current) {
-          await upsertTemplateToCloud(uid, tpl);
+          await upsertTemplateToCloud(WORKSPACE_USER_ID, tpl);
         }
         for (const cat of categoriesRef.current) {
-          await upsertCategoryToCloud(uid, cat);
+          await upsertCategoryToCloud(WORKSPACE_USER_ID, cat);
         }
         return;
       }
@@ -168,17 +160,16 @@ export function AppContent() {
     }
   }, []);
 
-  // Initialize Auth & Local Cache
+  // Load Local Cache & Sync with Supabase immediately
   useEffect(() => {
     let active = true;
 
     async function init() {
       try {
-        const [storedContacts, storedTemplates, latestSession, sessionResult] = await Promise.all([
+        const [storedContacts, storedTemplates, latestSession] = await Promise.all([
           getAllContacts(),
           getAllTemplates(),
           getLatestSession(),
-          supabase.auth.getSession().catch(() => ({ data: { session: null } })),
         ]);
 
         if (!active) return;
@@ -198,17 +189,9 @@ export function AppContent() {
           }
         }
 
-        const currentUser = sessionResult.data?.session?.user ?? null;
-        userRef.current = currentUser;
-        setUser(currentUser);
-        setAuthChecked(true);
-
-        if (currentUser) {
-          refreshCloudData(currentUser.id, true).catch(() => {});
-        }
+        refreshCloudData(true).catch(() => {});
       } catch (err) {
         console.error('Failed to initialize app:', err);
-        setAuthChecked(true);
       } finally {
         if (active) setIsLoading(false);
       }
@@ -216,35 +199,20 @@ export function AppContent() {
 
     init();
 
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      const nextUser = nextSession?.user ?? null;
-      userRef.current = nextUser;
-      setUser(nextUser);
-      setAuthChecked(true);
-      if (nextUser) {
-        setOfflineMode(false);
-        refreshCloudData(nextUser.id, true).catch(() => {});
-      }
-    });
-
     return () => {
       active = false;
-      authListener.subscription.unsubscribe();
     };
   }, [refreshCloudData]);
 
-  // Realtime subscription + focus refresh when authenticated
+  // Realtime subscription + focus refresh
   useEffect(() => {
-    if (!user?.id) return;
-    const uid = user.id;
-
-    const unsubscribe = subscribeToCloudChanges(uid, () => {
-      refreshCloudData(uid, false);
+    const unsubscribe = subscribeToCloudChanges(WORKSPACE_USER_ID, () => {
+      refreshCloudData(false);
     });
 
     const handleFocus = () => {
       if (document.visibilityState === 'visible') {
-        refreshCloudData(uid, false);
+        refreshCloudData(false);
       }
     };
     window.addEventListener('focus', handleFocus);
@@ -255,7 +223,7 @@ export function AppContent() {
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleFocus);
     };
-  }, [user?.id, refreshCloudData]);
+  }, [refreshCloudData]);
 
   // Contact Handlers
   const handleImportComplete = async (newContacts: Contact[]) => {
@@ -280,25 +248,17 @@ export function AppContent() {
     setContacts(updated);
     await saveContacts(uniqueNewContacts);
 
-    if (userRef.current) {
-      upsertContactsToCloud(userRef.current.id, uniqueNewContacts).catch((err) =>
-        console.warn('Cloud import sync failed:', err)
-      );
-    }
+    upsertContactsToCloud(WORKSPACE_USER_ID, uniqueNewContacts).catch((err) =>
+      console.warn('Cloud import sync failed:', err)
+    );
   };
 
   const handleSyncFromCloud = async () => {
-    if (!userRef.current) {
-      throw new Error('يرجى تسجيل الدخول للمزامنة مع السحابة');
-    }
-    await refreshCloudData(userRef.current.id, false);
+    await refreshCloudData(false);
   };
 
   const handleSyncToCloud = async () => {
-    if (!userRef.current) {
-      throw new Error('يرجى تسجيل الدخول للمزامنة مع السحابة');
-    }
-    await upsertContactsToCloud(userRef.current.id, contactsRef.current);
+    await upsertContactsToCloud(WORKSPACE_USER_ID, contactsRef.current);
   };
 
   const handleDeleteContact = async (id: string) => {
@@ -307,11 +267,9 @@ export function AppContent() {
     setContacts(updated);
     await deleteContact(id);
 
-    if (userRef.current) {
-      deleteContactFromCloud(userRef.current.id, id).catch((err) =>
-        console.warn('Failed to delete contact from Supabase:', err)
-      );
-    }
+    deleteContactFromCloud(WORKSPACE_USER_ID, id).catch((err) =>
+      console.warn('Failed to delete contact from Supabase:', err)
+    );
   };
 
   const handleClearAllContacts = async () => {
@@ -320,10 +278,7 @@ export function AppContent() {
       contactsRef.current = [];
       setContacts([]);
       await clearAllContacts();
-
-      if (userRef.current) {
-        await clearAllContactsFromCloud(userRef.current.id);
-      }
+      await clearAllContactsFromCloud(WORKSPACE_USER_ID);
     } finally {
       isClearingRef.current = false;
     }
@@ -338,9 +293,7 @@ export function AppContent() {
     const target = updated.find((c) => c.id === id);
     if (target) {
       await saveContacts([target]);
-      if (userRef.current) {
-        upsertContactsToCloud(userRef.current.id, [target]).catch(() => {});
-      }
+      upsertContactsToCloud(WORKSPACE_USER_ID, [target]).catch(() => {});
     }
   };
 
@@ -353,9 +306,7 @@ export function AppContent() {
     const target = updated.find((c) => c.id === id);
     if (target) {
       await saveContacts([target]);
-      if (userRef.current) {
-        upsertContactsToCloud(userRef.current.id, [target]).catch(() => {});
-      }
+      upsertContactsToCloud(WORKSPACE_USER_ID, [target]).catch(() => {});
     }
   };
 
@@ -367,9 +318,7 @@ export function AppContent() {
       categoriesRef.current = next;
       setCategories(next);
       saveCategories(next);
-      if (userRef.current) {
-        upsertCategoryToCloud(userRef.current.id, trimmed).catch(() => {});
-      }
+      upsertCategoryToCloud(WORKSPACE_USER_ID, trimmed).catch(() => {});
     }
   };
 
@@ -389,9 +338,7 @@ export function AppContent() {
     setContacts(nextAll);
     if (updatedContacts.length > 0) {
       await saveContacts(updatedContacts);
-      if (userRef.current) {
-        upsertContactsToCloud(userRef.current.id, updatedContacts).catch(() => {});
-      }
+      upsertContactsToCloud(WORKSPACE_USER_ID, updatedContacts).catch(() => {});
     }
   };
 
@@ -404,11 +351,9 @@ export function AppContent() {
     for (const id of ids) {
       await deleteContact(id);
     }
-    if (userRef.current) {
-      deleteContactsFromCloud(userRef.current.id, ids).catch((err) =>
-        console.warn('Failed to bulk delete contacts from Supabase:', err)
-      );
-    }
+    deleteContactsFromCloud(WORKSPACE_USER_ID, ids).catch((err) =>
+      console.warn('Failed to bulk delete contacts from Supabase:', err)
+    );
   };
 
   // Template Handlers
@@ -421,11 +366,9 @@ export function AppContent() {
     setTemplates(updated);
     await saveTemplate(template);
 
-    if (userRef.current) {
-      upsertTemplateToCloud(userRef.current.id, template).catch((err) =>
-        console.warn('Failed to sync template to Supabase:', err)
-      );
-    }
+    upsertTemplateToCloud(WORKSPACE_USER_ID, template).catch((err) =>
+      console.warn('Failed to sync template to Supabase:', err)
+    );
   };
 
   const handleDeleteTemplate = async (id: string) => {
@@ -434,11 +377,9 @@ export function AppContent() {
     setTemplates(updated);
     await deleteTemplate(id);
 
-    if (userRef.current) {
-      deleteTemplateFromCloud(userRef.current.id, id).catch((err) =>
-        console.warn('Failed to delete template from Supabase:', err)
-      );
-    }
+    deleteTemplateFromCloud(WORKSPACE_USER_ID, id).catch((err) =>
+      console.warn('Failed to delete template from Supabase:', err)
+    );
   };
 
   // Session Handlers
@@ -490,9 +431,7 @@ export function AppContent() {
     await saveQueueItems(newQueue);
     setCurrentTab('sessions');
 
-    if (userRef.current) {
-      upsertSessionToCloud(userRef.current.id, newSession, newQueue).catch(() => {});
-    }
+    upsertSessionToCloud(WORKSPACE_USER_ID, newSession, newQueue).catch(() => {});
   };
 
   const handleUpdateQueueItem = async (updatedItem: QueueItem) => {
@@ -531,14 +470,12 @@ export function AppContent() {
       const targetContact = updatedContacts.find((c) => c.id === updatedItem.contactId);
       if (targetContact) {
         await saveContacts([targetContact]);
-        if (userRef.current) {
-          upsertContactsToCloud(userRef.current.id, [targetContact]).catch(() => {});
-        }
+        upsertContactsToCloud(WORKSPACE_USER_ID, [targetContact]).catch(() => {});
       }
     }
 
-    if (userRef.current && currentSession) {
-      upsertSessionToCloud(userRef.current.id, currentSession, updatedQueue).catch(() => {});
+    if (currentSession) {
+      upsertSessionToCloud(WORKSPACE_USER_ID, currentSession, updatedQueue).catch(() => {});
     }
   };
 
@@ -548,9 +485,7 @@ export function AppContent() {
     setSession(nextSession);
     await saveSession(nextSession);
 
-    if (userRef.current) {
-      upsertSessionToCloud(userRef.current.id, nextSession, queueRef.current).catch(() => {});
-    }
+    upsertSessionToCloud(WORKSPACE_USER_ID, nextSession, queueRef.current).catch(() => {});
   };
 
   const handleResetSession = async () => {
@@ -561,8 +496,8 @@ export function AppContent() {
     setQueue([]);
     await clearAllSessions();
 
-    if (userRef.current && oldSessionId) {
-      deleteSessionFromCloud(userRef.current.id, oldSessionId).catch(() => {});
+    if (oldSessionId) {
+      deleteSessionFromCloud(WORKSPACE_USER_ID, oldSessionId).catch(() => {});
     }
   };
 
@@ -592,9 +527,7 @@ export function AppContent() {
     await saveSession(resetSession);
     await saveQueueItems(resetQueue);
 
-    if (userRef.current) {
-      upsertSessionToCloud(userRef.current.id, resetSession, resetQueue).catch(() => {});
-    }
+    upsertSessionToCloud(WORKSPACE_USER_ID, resetSession, resetQueue).catch(() => {});
   };
 
   const handleClearAllLocalData = async () => {
@@ -608,21 +541,12 @@ export function AppContent() {
     setSession(null);
     setQueue([]);
 
-    if (userRef.current) {
-      clearAllUserCloudData(userRef.current.id).catch((err) =>
-        console.warn('Failed to clear cloud data in Supabase:', err)
-      );
-    }
+    clearAllUserCloudData(WORKSPACE_USER_ID).catch((err) =>
+      console.warn('Failed to clear cloud data in Supabase:', err)
+    );
   };
 
-  const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    setUser(null);
-    userRef.current = null;
-    setOfflineMode(false);
-  };
-
-  if (isLoading || !authChecked) {
+  if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-900 text-slate-500">
         <p className="text-sm font-medium animate-pulse">
@@ -632,18 +556,12 @@ export function AppContent() {
     );
   }
 
-  if (!user && !offlineMode) {
-    return <AuthGate onContinueOffline={() => setOfflineMode(true)} />;
-  }
-
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors">
       <Navbar
         currentTab={currentTab}
         onSelectTab={setCurrentTab}
-        userEmail={user?.email || null}
-        onSignOut={user ? handleSignOut : undefined}
-        onRequestSignIn={!user ? () => setOfflineMode(false) : undefined}
+        cloudConnected={true}
         sessionCount={
           queue.filter(
             (q) => q.status === 'pending' || q.status === 'opened' || q.status === 'ready'
@@ -670,8 +588,8 @@ export function AppContent() {
             onClearAll={handleClearAllContacts}
             onOpenImport={() => setIsImportOpen(true)}
             onToggleExclude={handleToggleExcludeContact}
-            onSyncFromSheets={user ? handleSyncFromCloud : undefined}
-            onSyncToCloud={user ? handleSyncToCloud : undefined}
+            onSyncFromSheets={handleSyncFromCloud}
+            onSyncToCloud={handleSyncToCloud}
             onUpdateContactCategory={handleUpdateContactCategory}
             onBulkUpdateCategory={handleBulkUpdateCategory}
             onBulkDeleteContacts={handleBulkDeleteContacts}
@@ -715,10 +633,7 @@ export function AppContent() {
         {currentTab === 'settings' && (
           <SettingsView
             onClearAllLocalData={handleClearAllLocalData}
-            userEmail={user?.email || null}
-            onSyncNow={user ? handleSyncFromCloud : undefined}
-            onSignOut={user ? handleSignOut : undefined}
-            onRequestSignIn={!user ? () => setOfflineMode(false) : undefined}
+            onSyncNow={handleSyncFromCloud}
           />
         )}
       </main>

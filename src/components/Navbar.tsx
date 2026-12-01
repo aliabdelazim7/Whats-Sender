@@ -10,8 +10,6 @@ import {
   Moon,
   Globe,
   Cloud,
-  LogOut,
-  LogIn,
 } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 
@@ -19,18 +17,14 @@ interface NavbarProps {
   currentTab: string;
   onSelectTab: (tab: string) => void;
   sessionCount?: number;
-  userEmail?: string | null;
-  onSignOut?: () => void;
-  onRequestSignIn?: () => void;
+  cloudConnected?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
   currentTab,
   onSelectTab,
   sessionCount = 0,
-  userEmail,
-  onSignOut,
-  onRequestSignIn,
+  cloudConnected = true,
 }) => {
   const { settings, updateSettings, t } = useSettings();
 
@@ -71,36 +65,14 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* Quick Header Controls (Cloud Status, Theme, Language) */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {userEmail ? (
-                <div className="flex items-center gap-1.5">
-                  <span
-                    title={userEmail}
-                    className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 max-w-[180px]"
-                  >
-                    <Cloud className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate" dir="ltr">{userEmail}</span>
-                  </span>
-                  {onSignOut && (
-                    <button
-                      onClick={onSignOut}
-                      title={settings.language === 'ar' ? 'تسجيل الخروج' : 'Sign Out'}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:hover:bg-red-900/60 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 transition cursor-pointer min-h-[36px]"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span className="hidden md:inline">{settings.language === 'ar' ? 'خروج' : 'Sign Out'}</span>
-                    </button>
-                  )}
-                </div>
-              ) : (
-                onRequestSignIn && (
-                  <button
-                    onClick={onRequestSignIn}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer min-h-[36px]"
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                    <span>{settings.language === 'ar' ? 'دخول سحابي' : 'Sign In'}</span>
-                  </button>
-                )
+              {cloudConnected && (
+                <span
+                  title={settings.language === 'ar' ? 'متصل بالسحابة (Supabase Realtime)' : 'Connected to Supabase Realtime'}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                >
+                  <Cloud className="w-3.5 h-3.5 shrink-0" />
+                  <span>{settings.language === 'ar' ? 'مزامنة سحابية' : 'Cloud Synced'}</span>
+                </span>
               )}
 
               <button
